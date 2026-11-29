@@ -3,7 +3,7 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { parseFlexibleDate } from './parser-engine.js';
+import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
 
 const HW_MONTHS = {
     jan: '01', january: '01',
@@ -298,27 +298,22 @@ export function parseHostelworld(rawText) {
         specialRequests = reqMatch[1].trim();
     }
 
-    const avgNightly = totalPrice > 0 ? (totalPrice / nights).toFixed(2) : '0.00';
-
-    // Standardized Note Block
-    const noteLines = [
-        `--- ORIGINAL OTA BOOKING ---`,
-        `Source: HOSTELWORLD`,
-        `Book ID: ${bookId}`,
-        `Dates: ${checkIn || '--'} to ${checkOut || '--'} (${nights} Night${nights > 1 ? 's' : ''})`,
-        `Booked: ${bookedType || '--'}`,
-        `Units (Rooms/Beds): ${unitCount}`,
-        `Pax: ${pax}`,
-        `Total: ฿${totalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Commission: ฿${depositPaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Avg Nightly: ฿${parseFloat(avgNightly).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `----------------------------`,
-        `• Policy: ${refundability.toUpperCase()}`
-    ];
-    if (country) noteLines.push(`• Nationality: ${country}`);
-    if (depositPaid > 0) noteLines.push(`• Deposit Paid (HWL-KP): ฿${depositPaid.toFixed(2)}`);
-    if (balanceDue > 0) noteLines.push(`• Arrival Due: ฿${balanceDue.toFixed(2)}`);
-    if (specialRequests) noteLines.push(`• Special Request: ${specialRequests}`);
+    const formattedNote = buildOriginalBookingNote({
+        source: 'HOSTELWORLD',
+        bookId,
+        bookDate,
+        checkIn,
+        checkOut,
+        bookedType,
+        unitCount,
+        pax,
+        totalPrice,
+        netPrice: explicitNet,
+        commission: depositPaid,
+        policy: refundability,
+        country,
+        guestNotes: specialRequests
+    });
 
     return {
         source: 'hostelworld',
@@ -344,6 +339,6 @@ export function parseHostelworld(rawText) {
         refundability,
         payments,
         status: 'future',
-        notes: noteLines.join('\n')
+        notes: formattedNote
     };
 }

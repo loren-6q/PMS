@@ -619,7 +619,7 @@ export const openGuestModal = (s = {}) => {
 
     renderItineraryStripe(s);
 
-    ['delete-btn', 'split-btn', 'merge-btn', 'dup-btn', 'hist-btn', 'invoice-btn'].forEach(id => {
+    ['delete-btn', 'split-btn', 'swap-btn', 'merge-btn', 'dup-btn', 'hist-btn', 'invoice-btn'].forEach(id => {
         const el = $(id);
         if (el) el.style.visibility = isN ? 'hidden' : 'visible';
     });

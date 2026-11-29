@@ -72,6 +72,14 @@ function cleanChannexGuestNotes(rawNotes) {
         /^Smoking Preference(?:\s+for\s+Room\s+[^:]+)?\s*:/i,
         /^Payment Collect\s*:/i,
         /^OTA Commission\s*:/i,
+        /^Guest Paid\s*:/i,
+        /^Payment Due\s*:/i,
+        /^Balance Due\s*:/i,
+        /^Deposit Paid\s*:/i,
+        /^Amount Paid\s*:/i,
+        /^Booked On\s*:/i,
+        /^Rooms?\s*:/i,
+        /^Arrival Time\s*:/i,
         /^Room Occupants\s*:/i,
         /^Category\s*:/i,
         /^There is no meal option with this room\.?$/,
@@ -94,39 +102,71 @@ function cleanChannexGuestNotes(rawNotes) {
 function buildOriginalSnapshotBlock({
     src,
     refId,
+    bookDate,
     inDate,
     outDate,
     roomType,
     unitsCount,
     guestPax,
+    eta,
     grossAmt,
+    netAmt,
     commissionAmt,
-    currency
+    currency,
+    policy,
+    country,
+    otherGuests,
+    addons,
+    guestNotes
 }) {
     const nightsCount = (inDate && outDate && inDate < outDate)
         ? Math.max(1, Math.round((new Date(outDate + "T12:00:00Z") - new Date(inDate + "T12:00:00Z")) / 86400000))
         : 1;
     const totalNum = Number(grossAmt || 0);
     const commNum = Number(commissionAmt || 0);
+    const netNum = (netAmt !== undefined && netAmt !== null) ? Number(netAmt) : Math.max(0, totalNum - commNum);
     const avgNightly = totalNum > 0 ? totalNum / nightsCount : 0;
-    return [
-        "--- ORIGINAL OTA BOOKING ---",
-        `Source: ${String(src || "other").toUpperCase()}`,
-        `Book ID: ${refId || "--"}`,
-        `Dates: ${inDate || "--"} to ${outDate || "--"} (${nightsCount} Night${nightsCount > 1 ? "s" : ""})`,
-        `Booked: ${roomType || "Standard"}`,
-        `Units (Rooms/Beds): ${Math.max(1, Number(unitsCount || 1))}`,
+    const units = Math.max(1, Number(unitsCount || 1));
+
+    const headerDate = bookDate ? ` ${bookDate}` : "";
+    const roomLine = [
+        `${roomType || "Standard"}${units > 1 ? ` x${units}` : ""}`,
         `Pax: ${guestPax || 1}`,
+        eta ? `ETA: ${eta}` : ""
+    ].filter(Boolean).join(" | ");
+
+    const finParts = [
         `Total: ${formatMoneyWithCurrency(totalNum, currency)}`,
-        `Commission: ${formatMoneyWithCurrency(commNum, currency)}`,
-        `Avg Nightly: ${formatMoneyWithCurrency(avgNightly, currency)}`,
-        "----------------------------"
-    ].join("\n");
+        `Original Net: ${formatMoneyWithCurrency(netNum, currency)}`
+    ];
+    if (commNum > 0) finParts.push(`KP/Deposit: ${formatMoneyWithCurrency(commNum, currency)}`);
+
+    const lines = [
+        `--- ORIGINAL BOOKING${headerDate} ---`,
+        `${String(src || "other").toUpperCase()} ${refId || "--"}`,
+        `${inDate || "--"} -> ${outDate || "--"} (${nightsCount} nt${nightsCount === 1 ? "" : "s"})`,
+        roomLine,
+        finParts.join(" | "),
+        `Average Nightly Price: ${formatMoneyWithCurrency(avgNightly, currency)}`
+    ];
+
+    const metaParts = [];
+    if (policy && policy !== "UNKNOWN") metaParts.push(`Policy: ${policy}`);
+    if (country) metaParts.push(`Nationality: ${country}`);
+    if (metaParts.length > 0) lines.push(metaParts.join(" | "));
+    if (otherGuests) lines.push(`Other Guests: ${otherGuests}`);
+    if (addons) lines.push(`Add-ons: ${addons}`);
+    if (guestNotes) lines.push(`Guest Notes: ${guestNotes}`);
+
+    return lines.join("\n");
 }
 
 function upsertSnapshotOnce(existingNotes, snapshotBlock) {
     const base = String(existingNotes || "").trim();
-    if (base.includes("--- ORIGINAL BOOKING SNAPSHOT ---") || base.includes("--- ORIGINAL OTA BOOKING ---")) {
+    if (
+        base.includes("--- ORIGINAL BOOKING") ||
+        base.includes("--- ORIGINAL OTA BOOKING ---")
+    ) {
         return base;
     }
     return base ? `${snapshotBlock}\n\n${base}` : snapshotBlock;
@@ -738,17 +778,23 @@ exports.channexWebhook = onRequest({
             extraOccupants.push(cleanedOcc);
         });
 
-        const detailLines = [];
-        if (detectedRefundability !== 'unknown') detailLines.push(`• Policy: ${detectedRefundability.toUpperCase()}`);
-        if (resolvedCountry) detailLines.push(`• Nationality: ${resolvedCountry.toUpperCase()}`);
-        if (booking.arrival_hour) detailLines.push(`• ETA: ${booking.arrival_hour}`);
-        if (extraOccupants.length > 0) detailLines.push(`• Other Guests: ${extraOccupants.join(', ')}`);
-        if (allServices.length > 0) {
-            detailLines.push(`• Add-ons: ` + allServices.map(s => `${s.name} (${formatMoneyWithCurrency(parseMoney(s.total_price), currency)})`).join(', '));
-        }
-        if (cleanedGuestNotes) detailLines.push(`• Guest Request: ${cleanedGuestNotes}`);
-        const detailNotes = detailLines.join('\n');
+        const etaStr = cleanMaskedPii(booking.arrival_hour);
+        const otherGuestsStr = extraOccupants.join(', ');
+        const addonsStr = allServices.length > 0
+            ? allServices.map(s => `${s.name} (${formatMoneyWithCurrency(parseMoney(s.total_price), currency)})`).join(', ')
+            : '';
+        const policyStr = detectedRefundability !== 'unknown' ? detectedRefundability.toUpperCase() : '';
+        const countryStr = resolvedCountry ? resolvedCountry.toUpperCase() : '';
+        const fallbackDetailLines = [];
+        if (policyStr) fallbackDetailLines.push(`Policy: ${policyStr}`);
+        if (countryStr) fallbackDetailLines.push(`Nationality: ${countryStr}`);
+        if (etaStr) fallbackDetailLines.push(`ETA: ${etaStr}`);
+        if (otherGuestsStr) fallbackDetailLines.push(`Other Guests: ${otherGuestsStr}`);
+        if (addonsStr) fallbackDetailLines.push(`Add-ons: ${addonsStr}`);
+        if (cleanedGuestNotes) fallbackDetailLines.push(`Guest Notes: ${cleanedGuestNotes}`);
+        const detailNotes = fallbackDetailLines.join('\n');
 
+        const bookDateStr = (booking.inserted_at || new Date().toISOString()).split('T')[0];
         const existingBookings = await staffRef.where("bookId", "==", bookId).where("property", "==", targetPropId).get();
 
         if (!existingBookings.empty) {
@@ -784,14 +830,22 @@ exports.channexWebhook = onRequest({
                 const snapshotBlock = buildOriginalSnapshotBlock({
                     src: currentData.source || source,
                     refId: currentData.bookId || bookId,
+                    bookDate: currentData.bookDate || bookDateStr,
                     inDate: currentData.checkIn || checkIn,
                     outDate: currentData.checkOut || checkOut,
                     roomType: currentData.bookedType || bookedTypeStr,
                     unitsCount: origUnitsCount,
                     guestPax: currentData.pax || pax,
+                    eta: etaStr,
                     grossAmt: origGross,
+                    netAmt: currentData.netPrice ?? Math.max(0, Number(origGross) - origComm),
                     commissionAmt: origComm,
-                    currency
+                    currency,
+                    policy: policyStr,
+                    country: countryStr,
+                    otherGuests: otherGuestsStr,
+                    addons: addonsStr,
+                    guestNotes: cleanedGuestNotes
                 });
 
                 const notesWithSnapshot = upsertSnapshotOnce(currentData.notes || detailNotes, snapshotBlock);
@@ -828,14 +882,22 @@ exports.channexWebhook = onRequest({
             const snapshotBlock = buildOriginalSnapshotBlock({
                 src: source,
                 refId: bookId,
+                bookDate: bookDateStr,
                 inDate: checkIn,
                 outDate: checkOut,
                 roomType: bookedTypeStr,
                 unitsCount: assignedRooms.length,
                 guestPax: pax,
+                eta: etaStr,
                 grossAmt: grossFixed,
+                netAmt: netFixed,
                 commissionAmt: hwEffectiveCommission,
-                currency
+                currency,
+                policy: policyStr,
+                country: countryStr,
+                otherGuests: otherGuestsStr,
+                addons: addonsStr,
+                guestNotes: cleanedGuestNotes
             });
 
             batch.set(newDocRef, {
@@ -853,7 +915,7 @@ exports.channexWebhook = onRequest({
                 rooms: assignedRooms,
                 pax,
                 source,
-                bookDate: (booking.inserted_at || new Date().toISOString()).split('T')[0],
+                bookDate: bookDateStr,
                 bookId,
                 linkedId: autoLinkedId,
                 totalPrice: grossFixed,
@@ -863,7 +925,7 @@ exports.channexWebhook = onRequest({
                 payments,
                 refundability: detectedRefundability,
                 status: 'new',
-                notes: detailNotes ? `${snapshotBlock}\n${detailNotes}`.trim() : snapshotBlock,
+                notes: snapshotBlock,
                 createdAt: admin.firestore.FieldValue.serverTimestamp(),
                 createdBy: "CHANNEX_BOT",
                 lastEditedAt: admin.firestore.FieldValue.serverTimestamp(),

@@ -3,7 +3,7 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { parseFlexibleDate } from './parser-engine.js';
+import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
 
 export function parseAgoda(rawText) {
     if (!rawText) return null;
@@ -129,31 +129,22 @@ export function parseAgoda(rawText) {
         specialRequests = reqMatch[1].trim();
     }
 
-    // Duration & Average Daily Rate
-    let nights = 1;
-    if (checkIn && checkOut) {
-        const ms = new Date(checkOut) - new Date(checkIn);
-        nights = Math.max(1, Math.round(ms / 86400000)) || 1;
-    }
-    const avgNightly = totalPrice > 0 ? (totalPrice / nights).toFixed(2) : '0.00';
-
-    // Standard Note Block
-    const noteLines = [
-        `--- ORIGINAL OTA BOOKING ---`,
-        `Source: AGODA`,
-        `Book ID: ${bookId}`,
-        `Dates: ${checkIn || '--'} to ${checkOut || '--'} (${nights} Night${nights > 1 ? 's' : ''})`,
-        `Booked: ${bookedType || '--'}`,
-        `Units (Rooms/Beds): ${unitCount}`,
-        `Pax: ${pax}`,
-        `Total: ฿${totalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Net Payout: ฿${explicitNet !== null ? explicitNet.toFixed(2) : '--'} (Commission: ฿${commissionAmt.toFixed(2)})`,
-        `Avg Nightly: ฿${parseFloat(avgNightly).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `----------------------------`,
-        `• Policy: ${refundability.toUpperCase()}`
-    ];
-    if (country) noteLines.push(`• Nationality: ${country}`);
-    if (specialRequests) noteLines.push(`• Special Request: ${specialRequests}`);
+    const formattedNote = buildOriginalBookingNote({
+        source: 'AGODA',
+        bookId,
+        bookDate,
+        checkIn,
+        checkOut,
+        bookedType,
+        unitCount,
+        pax,
+        totalPrice,
+        netPrice: explicitNet,
+        commission: commissionAmt,
+        policy: refundability,
+        country,
+        guestNotes: specialRequests
+    });
 
     return {
         source: 'agoda',
@@ -179,6 +170,6 @@ export function parseAgoda(rawText) {
         refundability,
         payments,
         status: 'future',
-        notes: noteLines.join('\n')
+        notes: formattedNote
     };
 }

@@ -57,6 +57,7 @@ export const TOOLTIPS = Object.freeze({
     "pms.linkCode": "Reservations sharing the same Link Code are visually linked on the tape chart and show a quick-jump itinerary bar inside the folio modal.",
     "pms.toolDelete": "Permanently delete this reservation.",
     "pms.toolSplit": "Split this reservation into two stay segments (e.g. room change mid-stay).",
+    "pms.toolSwap": "Swap room/bed with another booking (supports 1-to-1 swaps, multi-step chains, and merging adjacent stays).",
     "pms.toolMerge": "Merge an adjacent or linked reservation into this booking.",
     "pms.toolDuplicate": "Clone this reservation as a new booking.",
     "pms.toolHistory": "View full audit trail of edits made to this reservation.",

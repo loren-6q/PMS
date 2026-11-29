@@ -3,7 +3,7 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { parseFlexibleDate } from './parser-engine.js';
+import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
 
 // --- ISO-2 Country Code Dictionary (TM30 Standard) ---
 const COUNTRY_ISO_MAP = {
@@ -260,29 +260,22 @@ export function parseBookingCom(rawText) {
     // Payments: never auto-generate payment lines
     const payments = [];
 
-    let nights = 1;
-    if (checkIn && checkOut) {
-        const ms = new Date(checkOut) - new Date(checkIn);
-        nights = Math.max(1, Math.round(ms / 86400000)) || 1;
-    }
-    const avgNightly = totalPrice > 0 ? (totalPrice / nights).toFixed(2) : '0.00';
-
-    const noteLines = [
-        `--- ORIGINAL OTA BOOKING ---`,
-        `Source: ${isAgodaAffiliate ? 'AGODA (via Booking.com)' : 'BOOKING.COM'}`,
-        `Book ID: ${bookId}`,
-        `Dates: ${checkIn || '--'} to ${checkOut || '--'} (${nights} Night${nights > 1 ? 's' : ''})`,
-        `Booked: ${bookedType || '--'}`,
-        `Units (Rooms/Beds): ${unitCount}`,
-        `Pax: ${pax}`,
-        `Total: ฿${totalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Commission: ฿${commissionAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Avg Nightly: ฿${parseFloat(avgNightly).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `----------------------------`,
-        `• Policy: ${refundability.toUpperCase()}`
-    ];
-    if (country) noteLines.push(`• Nationality: ${country}`);
-    if (specialRequests) noteLines.push(`• Special Request: ${specialRequests}`);
+    const formattedNote = buildOriginalBookingNote({
+        source: isAgodaAffiliate ? 'AGODA (via Booking.com)' : 'BOOKING.COM',
+        bookId,
+        bookDate,
+        checkIn,
+        checkOut,
+        bookedType,
+        unitCount,
+        pax,
+        totalPrice,
+        netPrice: explicitNet,
+        commission: commissionAmt,
+        policy: refundability,
+        country,
+        guestNotes: specialRequests
+    });
 
     return {
         source: isAgodaAffiliate ? 'agoda' : 'booking.com',
@@ -310,6 +303,6 @@ export function parseBookingCom(rawText) {
         refundability,
         payments,
         status: 'future',
-        notes: noteLines.join('\n')
+        notes: formattedNote
     };
 }
