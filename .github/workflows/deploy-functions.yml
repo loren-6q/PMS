@@ -30,10 +30,22 @@ jobs:
 
       - name: Deploy to Firebase Functions
         env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: |
-          if [ -z "$FIREBASE_TOKEN" ]; then
-            echo "Error: FIREBASE_TOKEN repository secret is not set." >&2
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            SA_PATH="$RUNNER_TEMP/firebase-sa.json"
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_PATH"
+            chmod 600 "$SA_PATH"
+            export GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH"
+            firebase deploy --only functions --project swimspms --non-interactive
+          elif [ -n "$FIREBASE_TOKEN" ]; then
+            firebase deploy --only functions --project swimspms --non-interactive --token "$FIREBASE_TOKEN"
+          else
+            echo "Error: Set FIREBASE_SERVICE_ACCOUNT (recommended) or a fresh FIREBASE_TOKEN in GitHub Actions secrets." >&2
             exit 1
           fi
-          firebase deploy --only functions --project swimspms --non-interactive --token "$FIREBASE_TOKEN"
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
