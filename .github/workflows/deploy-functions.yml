@@ -34,12 +34,16 @@ jobs:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: |
           if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            unset FIREBASE_TOKEN
             SA_PATH="$RUNNER_TEMP/firebase-sa.json"
             printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_PATH"
             chmod 600 "$SA_PATH"
+            node -e "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))" "$SA_PATH"
             export GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH"
+            echo "Deploying with GOOGLE_APPLICATION_CREDENTIALS..."
             firebase deploy --only functions --project swimspms --non-interactive
           elif [ -n "$FIREBASE_TOKEN" ]; then
+            echo "Deploying with FIREBASE_TOKEN..."
             firebase deploy --only functions --project swimspms --non-interactive --token "$FIREBASE_TOKEN"
           else
             echo "Error: Set FIREBASE_SERVICE_ACCOUNT (recommended) or a fresh FIREBASE_TOKEN in GitHub Actions secrets." >&2
