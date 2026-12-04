@@ -5,15 +5,132 @@ const { getFunctions } = require("firebase-admin/functions");
 const admin = require("firebase-admin");
 const axios = require("axios");
 const { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } = require("@google/generative-ai");
+const crypto = require("crypto");
 
 if (!admin.apps.length) {
     admin.initializeApp();
 }
 const db = admin.firestore();
+const APP_ID = "hotel-pms-v1";
 
 const telegramToken = defineSecret("TELEGRAM_BOT_TOKEN");
 const geminiApiKey = defineSecret("GEMINI_API_KEY");
 const stripeSecret = defineSecret("STRIPE_SECRET_KEY");
+
+const STRIPE_ZERO_DECIMAL = new Set(["BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"]);
+const STRIPE_THREE_DECIMAL = new Set(["BHD", "IQD", "JOD", "KWD", "OMR", "TND"]);
+
+function getStripeClient() {
+    const key = sanitizeSecret(stripeSecret.value());
+    if (!key) {
+        throw new HttpsError("failed-precondition", "STRIPE_SECRET_KEY secret is not configured.");
+    }
+    return require("stripe")(key);
+}
+
+function getCurrencyFactor(currency = "THB") {
+    const code = String(currency || "THB").toUpperCase().trim();
+    if (STRIPE_ZERO_DECIMAL.has(code)) return 1;
+    if (STRIPE_THREE_DECIMAL.has(code)) return 1000;
+    return 100;
+}
+
+function toStripeUnitAmount(amount, currency = "THB") {
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    const factor = getCurrencyFactor(currency);
+    return Math.round(num * factor);
+}
+
+function fromStripeUnitAmount(unitAmount, currency = "THB") {
+    const num = Number(unitAmount);
+    if (!Number.isFinite(num)) return 0;
+    const factor = getCurrencyFactor(currency);
+    return Number((num / factor).toFixed(factor === 1 ? 0 : factor === 1000 ? 3 : 2));
+}
+
+function generateGuaranteeToken() {
+    return crypto.randomBytes(24).toString("hex");
+}
+
+function timingSafeEqualStr(a, b) {
+    if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+    const bufA = Buffer.from(a);
+    const bufB = Buffer.from(b);
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function staffColRef() {
+    return db.collection("artifacts").doc(APP_ID).collection("public").doc("data").collection("staff");
+}
+
+function propDocRef(propId) {
+    return db.collection("artifacts").doc(APP_ID).collection("public").doc("data").collection("properties").doc(toCanonicalProp(propId));
+}
+
+function extractSafePaymentMethodCard(pm, source = "stripe") {
+    if (!pm || typeof pm !== "object") return null;
+    const card = pm.card || {};
+    return {
+        brand: String(card.brand || "card").toLowerCase(),
+        last4: String(card.last4 || ""),
+        expMonth: Number(card.exp_month) || null,
+        expYear: Number(card.exp_year) || null,
+        country: card.country ? String(card.country).toUpperCase() : "",
+        funding: card.funding ? String(card.funding) : "",
+        savedAt: new Date().toISOString(),
+        source
+    };
+}
+
+function extractChannexGuarantee(booking, rawBody) {
+    const g = booking?.guarantee || rawBody?.raw_message?.guarantee || rawBody?.guarantee || null;
+    if (!g || typeof g !== "object") return null;
+
+    const rawNum = String(g.card_number || "").replace(/\s+/g, "");
+    const digitsOnly = rawNum.replace(/\D/g, "");
+    const last4 = digitsOnly.length >= 4 ? digitsOnly.slice(-4) : "";
+
+    let expMonth = null;
+    let expYear = null;
+    const rawExp = String(g.expiration_date || g.exp_date || "").trim();
+    const expMatch = rawExp.match(/^(\d{1,2})\s*[\/\-]\s*(\d{2,4})$/);
+    if (expMatch) {
+        expMonth = parseInt(expMatch[1], 10);
+        const rawYr = parseInt(expMatch[2], 10);
+        expYear = rawYr < 100 ? 2000 + rawYr : rawYr;
+    }
+
+    const token = cleanMaskedPii(g.stripe_payment_method_id || g.payment_method_id || g.token || g.meta?.stripe_payment_method_id || g.meta?.token);
+    const meta = {
+        brand: String(g.card_type || g.brand || g.card_brand || "card").toLowerCase(),
+        last4,
+        expMonth,
+        expYear,
+        isVirtual: Boolean(g.is_virtual),
+        hasToken: Boolean(token)
+    };
+    return { meta, token };
+}
+
+async function ensureStripeCustomerForBooking(stripe, bookingId, bookingData) {
+    if (bookingData?.stripeCustomerId) {
+        return bookingData.stripeCustomerId;
+    }
+    const fullName = `${bookingData?.firstName || ""} ${bookingData?.lastName || ""}`.trim() || "Guest";
+    const customer = await stripe.customers.create({
+        name: fullName,
+        email: cleanMaskedPii(bookingData?.email) || undefined,
+        phone: cleanMaskedPii(bookingData?.phone) || undefined,
+        metadata: {
+            bookingId: String(bookingId || ""),
+            bookId: String(bookingData?.bookId || ""),
+            property: String(bookingData?.property || "")
+        }
+    });
+    return customer.id;
+}
 
 function toCanonicalProp(raw) {
     if (!raw) return "";
@@ -43,6 +160,15 @@ function sanitizeName(name) {
         .replace(/\s+/g, " ")
         .trim()
         .toUpperCase();
+}
+
+function preserveExactName(name) {
+    if (name === null || name === undefined) return "";
+    return String(name)
+        .normalize("NFC")
+        .replace(/[\u0000-\u001F\u007F]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 }
 
 function cleanMaskedPii(val) {
@@ -184,17 +310,458 @@ async function sendTelegramText(chatId, text, token) {
     }
 }
 
-// 0. LIVE STRIPE FUNCTION
+// 0. STRIPE PAYMENT VAULTING, PRE-AUTH HOLDS & CHARGES
 exports.createSetupIntent = onCall({ secrets: [stripeSecret] }, async (request) => {
     try {
-        const stripe = require("stripe")(sanitizeSecret(stripeSecret.value()));
+        const stripe = getStripeClient();
         const setupIntent = await stripe.setupIntents.create({
-            payment_method_types: ['card'],
+            payment_method_types: ["card"]
         });
         return { clientSecret: setupIntent.client_secret };
     } catch (error) {
         console.error("Stripe Error:", error);
-        throw new HttpsError('internal', error.message);
+        throw new HttpsError("internal", error.message);
+    }
+});
+
+exports.ensureBookingGuaranteeLink = onCall({
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    if (!request.auth) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId) {
+        throw new HttpsError("invalid-argument", "Missing bookingId.");
+    }
+    const docRef = staffColRef().doc(bookingId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Booking not found.");
+    }
+    const data = snap.data() || {};
+    let token = data.stripeGuaranteeToken;
+    if (!token) {
+        token = generateGuaranteeToken();
+        await docRef.update({ stripeGuaranteeToken: token });
+    }
+    return { ok: true, token };
+});
+
+exports.getBookingCardGuarantee = onCall({
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const token = String(request.data?.token || "").trim();
+    if (!bookingId || !token) {
+        throw new HttpsError("invalid-argument", "Missing booking link parameters.");
+    }
+    const snap = await staffColRef().doc(bookingId).get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Reservation not found.");
+    }
+    const b = snap.data() || {};
+    if (!timingSafeEqualStr(b.stripeGuaranteeToken || "", token)) {
+        throw new HttpsError("permission-denied", "Invalid or expired card guarantee link.");
+    }
+
+    const propId = toCanonicalProp(b.property);
+    const propSnap = propId ? await propDocRef(propId).get() : null;
+    const prop = propSnap && propSnap.exists ? (propSnap.data() || {}) : {};
+    const currency = String(prop.currency || "THB").toUpperCase();
+    const publishableKey = cleanMaskedPii(prop.stripePublishableKey) || sanitizeSecret(process.env.STRIPE_PUBLISHABLE_KEY || "");
+
+    const paid = Array.isArray(b.payments)
+        ? b.payments.reduce((sum, p) => sum + (Number(p?.amt) || 0), 0)
+        : 0;
+    const total = Number(b.totalPrice || 0);
+    const due = Math.max(0, Number((total - paid).toFixed(2)));
+    const nights = (b.checkIn && b.checkOut && b.checkIn < b.checkOut)
+        ? Math.max(1, Math.round((new Date(b.checkOut + "T12:00:00Z") - new Date(b.checkIn + "T12:00:00Z")) / 86400000))
+        : 1;
+
+    return {
+        ok: true,
+        propertyId: b.property || propId,
+        propertyName: prop.name || b.property || "Property",
+        propertyLogo: prop.logoUrl || prop.iconUrl || "",
+        currency,
+        publishableKey,
+        bookingId: snap.id,
+        bookId: b.bookId || snap.id,
+        guestFirstName: b.firstName || "Guest",
+        guestFullName: `${b.firstName || ""} ${b.lastName || ""}`.trim() || "Guest",
+        checkIn: b.checkIn || "",
+        checkOut: b.checkOut || "",
+        nights,
+        bookedType: b.bookedType || "Room",
+        totalPrice: total,
+        amountDue: due,
+        hasCardOnFile: Boolean(b.stripePaymentMethodId),
+        stripeCard: b.stripeCard || null
+    };
+});
+
+exports.createBookingSetupIntent = onCall({
+    secrets: [stripeSecret],
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const token = String(request.data?.token || "").trim();
+    if (!bookingId) {
+        throw new HttpsError("invalid-argument", "Missing bookingId.");
+    }
+
+    const docRef = staffColRef().doc(bookingId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Reservation not found.");
+    }
+    const b = snap.data() || {};
+
+    const hasValidToken = Boolean(token && timingSafeEqualStr(b.stripeGuaranteeToken || "", token));
+    if (!hasValidToken && !request.auth) {
+        throw new HttpsError("permission-denied", "Unauthorized card setup request.");
+    }
+
+    try {
+        const stripe = getStripeClient();
+        const customerId = await ensureStripeCustomerForBooking(stripe, bookingId, b);
+        if (b.stripeCustomerId !== customerId) {
+            await docRef.update({ stripeCustomerId: customerId });
+        }
+
+        const setupIntent = await stripe.setupIntents.create({
+            customer: customerId,
+            payment_method_types: ["card"],
+            usage: "off_session",
+            metadata: {
+                bookingId,
+                bookId: String(b.bookId || ""),
+                property: String(b.property || "")
+            }
+        });
+
+        const propId = toCanonicalProp(b.property);
+        const propSnap = propId ? await propDocRef(propId).get() : null;
+        const prop = propSnap && propSnap.exists ? (propSnap.data() || {}) : {};
+        const publishableKey = cleanMaskedPii(prop.stripePublishableKey) || sanitizeSecret(process.env.STRIPE_PUBLISHABLE_KEY || "");
+
+        return {
+            ok: true,
+            clientSecret: setupIntent.client_secret,
+            setupIntentId: setupIntent.id,
+            customerId,
+            publishableKey
+        };
+    } catch (error) {
+        console.error("Stripe SetupIntent Error:", error);
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError("internal", error.message);
+    }
+});
+
+exports.completeBookingCardSetup = onCall({
+    secrets: [stripeSecret],
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const setupIntentId = String(request.data?.setupIntentId || "").trim();
+    const token = String(request.data?.token || "").trim();
+    if (!bookingId || !setupIntentId) {
+        throw new HttpsError("invalid-argument", "Missing bookingId or setupIntentId.");
+    }
+
+    const docRef = staffColRef().doc(bookingId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Reservation not found.");
+    }
+    const b = snap.data() || {};
+
+    const hasValidToken = Boolean(token && timingSafeEqualStr(b.stripeGuaranteeToken || "", token));
+    if (!hasValidToken && !request.auth) {
+        throw new HttpsError("permission-denied", "Unauthorized card completion request.");
+    }
+
+    try {
+        const stripe = getStripeClient();
+        const setupIntent = await stripe.setupIntents.retrieve(setupIntentId, {
+            expand: ["payment_method"]
+        });
+
+        if (setupIntent.status !== "succeeded") {
+            throw new HttpsError("failed-precondition", `Card verification incomplete (${setupIntent.status}).`);
+        }
+        if (setupIntent.metadata?.bookingId && setupIntent.metadata.bookingId !== bookingId) {
+            throw new HttpsError("permission-denied", "SetupIntent does not belong to this booking.");
+        }
+
+        const pmObj = typeof setupIntent.payment_method === "object"
+            ? setupIntent.payment_method
+            : await stripe.paymentMethods.retrieve(setupIntent.payment_method);
+        const paymentMethodId = pmObj.id;
+        const customerId = (typeof setupIntent.customer === "string" ? setupIntent.customer : setupIntent.customer?.id)
+            || await ensureStripeCustomerForBooking(stripe, bookingId, b);
+
+        if (pmObj.customer !== customerId) {
+            await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
+        }
+        await stripe.customers.update(customerId, {
+            invoice_settings: { default_payment_method: paymentMethodId }
+        });
+
+        const stripeCard = extractSafePaymentMethodCard(pmObj, hasValidToken ? "guest_link" : "front_desk");
+        const nowIso = new Date().toISOString();
+        const actor = hasValidToken ? "GUEST_STRIPE" : (request.auth?.token?.email || "STAFF").toUpperCase();
+        const cardLabel = `${(stripeCard.brand || "card").toUpperCase()} •••• ${stripeCard.last4}`;
+
+        await docRef.update({
+            stripeCustomerId: customerId,
+            stripePaymentMethodId: paymentMethodId,
+            stripeCard,
+            badCC: false,
+            lastEditedAt: nowIso,
+            lastEditedBy: actor,
+            auditLog: admin.firestore.FieldValue.arrayUnion({
+                ts: nowIso,
+                user: actor,
+                msg: `Saved card securely in Stripe (${cardLabel}).`
+            })
+        });
+
+        return {
+            ok: true,
+            stripeCustomerId: customerId,
+            stripePaymentMethodId: paymentMethodId,
+            stripeCard
+        };
+    } catch (error) {
+        console.error("Stripe Complete Card Setup Error:", error);
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError("internal", error.message);
+    }
+});
+
+exports.chargeOrHoldBookingCard = onCall({
+    secrets: [stripeSecret],
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    if (!request.auth) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const mode = request.data?.mode === "hold" ? "hold" : "charge";
+    const reqAmount = Number(request.data?.amount);
+    const customDesc = String(request.data?.description || "").trim();
+
+    if (!bookingId || !Number.isFinite(reqAmount) || reqAmount <= 0) {
+        throw new HttpsError("invalid-argument", "Valid bookingId and positive amount are required.");
+    }
+
+    const docRef = staffColRef().doc(bookingId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Reservation not found.");
+    }
+    const b = snap.data() || {};
+    if (!b.stripeCustomerId || !b.stripePaymentMethodId) {
+        throw new HttpsError("failed-precondition", "No saved Stripe card on file for this booking.");
+    }
+
+    const propId = toCanonicalProp(b.property);
+    const propSnap = propId ? await propDocRef(propId).get() : null;
+    const prop = propSnap && propSnap.exists ? (propSnap.data() || {}) : {};
+    const currency = String(prop.currency || "THB").toUpperCase().trim();
+    const unitAmount = toStripeUnitAmount(reqAmount, currency);
+    if (unitAmount <= 0) {
+        throw new HttpsError("invalid-argument", "Amount too small for currency.");
+    }
+
+    const actor = (request.auth.token?.email || "STAFF").toUpperCase();
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.split("T")[0];
+
+    try {
+        const stripe = getStripeClient();
+        const pi = await stripe.paymentIntents.create({
+            amount: unitAmount,
+            currency: currency.toLowerCase(),
+            customer: b.stripeCustomerId,
+            payment_method: b.stripePaymentMethodId,
+            off_session: true,
+            confirm: true,
+            capture_method: mode === "hold" ? "manual" : "automatic",
+            description: customDesc || `${prop.name || "Hotel"} - ${b.bookId || bookingId} (${mode === "hold" ? "Pre-Auth Hold" : "Charge"})`,
+            metadata: {
+                bookingId,
+                bookId: String(b.bookId || ""),
+                property: String(b.property || ""),
+                mode
+            }
+        });
+
+        const actualAmt = fromStripeUnitAmount(unitAmount, currency);
+
+        if (mode === "hold" && pi.status === "requires_capture") {
+            const stripeActiveHold = {
+                paymentIntentId: pi.id,
+                amount: actualAmt,
+                currency,
+                status: pi.status,
+                createdAt: nowIso,
+                brand: b.stripeCard?.brand || "card",
+                last4: b.stripeCard?.last4 || ""
+            };
+            await docRef.update({
+                stripeActiveHold,
+                badCC: false,
+                lastEditedAt: nowIso,
+                lastEditedBy: actor,
+                auditLog: admin.firestore.FieldValue.arrayUnion({
+                    ts: nowIso,
+                    user: actor,
+                    msg: `Stripe Pre-Auth Hold placed: ${currency} ${actualAmt} (${pi.id}).`
+                })
+            });
+            return { ok: true, mode, status: pi.status, paymentIntentId: pi.id, amount: actualAmt, stripeActiveHold };
+        }
+
+        if (pi.status === "succeeded") {
+            const paymentEntry = {
+                date: todayStr,
+                amt: actualAmt,
+                method: "card",
+                stripePaymentIntentId: pi.id
+            };
+            const nextPayments = [...(Array.isArray(b.payments) ? b.payments : []), paymentEntry];
+            await docRef.update({
+                payments: nextPayments,
+                badCC: false,
+                lastEditedAt: nowIso,
+                lastEditedBy: actor,
+                auditLog: admin.firestore.FieldValue.arrayUnion({
+                    ts: nowIso,
+                    user: actor,
+                    msg: `Stripe Card Charged: ${currency} ${actualAmt} (${pi.id}).`
+                })
+            });
+            return { ok: true, mode: "charge", status: pi.status, paymentIntentId: pi.id, amount: actualAmt, paymentEntry };
+        }
+
+        return { ok: false, status: pi.status, msg: `Unexpected Stripe status: ${pi.status}` };
+    } catch (error) {
+        console.error("Stripe Charge/Hold Error:", error);
+        const isDeclined = error?.type === "StripeCardError" || Boolean(error?.code);
+        if (isDeclined) {
+            await docRef.update({
+                badCC: true,
+                lastEditedAt: nowIso,
+                lastEditedBy: actor,
+                auditLog: admin.firestore.FieldValue.arrayUnion({
+                    ts: nowIso,
+                    user: actor,
+                    msg: `Stripe ${mode} declined (${error.code || "card_error"}): ${error.message}`
+                })
+            });
+            return {
+                ok: false,
+                declined: true,
+                code: error.code || "card_error",
+                msg: error.message || "Card was declined."
+            };
+        }
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError("internal", error.message);
+    }
+});
+
+exports.resolveBookingHold = onCall({
+    secrets: [stripeSecret],
+    region: "asia-southeast1",
+    cors: true
+}, async (request) => {
+    if (!request.auth) {
+        throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const action = request.data?.action === "capture" ? "capture" : "release";
+    const reqAmount = request.data?.amount !== undefined && request.data?.amount !== null && request.data?.amount !== ""
+        ? Number(request.data.amount)
+        : null;
+
+    if (!bookingId) {
+        throw new HttpsError("invalid-argument", "Missing bookingId.");
+    }
+
+    const docRef = staffColRef().doc(bookingId);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+        throw new HttpsError("not-found", "Reservation not found.");
+    }
+    const b = snap.data() || {};
+    const hold = b.stripeActiveHold;
+    if (!hold || !hold.paymentIntentId) {
+        throw new HttpsError("failed-precondition", "No active pre-authorization hold found.");
+    }
+
+    const currency = String(hold.currency || "THB").toUpperCase();
+    const actor = (request.auth.token?.email || "STAFF").toUpperCase();
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.split("T")[0];
+
+    try {
+        const stripe = getStripeClient();
+        if (action === "capture") {
+            const captureParams = {};
+            if (reqAmount !== null && Number.isFinite(reqAmount) && reqAmount > 0) {
+                captureParams.amount_to_capture = toStripeUnitAmount(reqAmount, currency);
+            }
+            const pi = await stripe.paymentIntents.capture(hold.paymentIntentId, captureParams);
+            const capturedAmt = fromStripeUnitAmount(pi.amount_received || pi.amount, currency);
+            const paymentEntry = {
+                date: todayStr,
+                amt: capturedAmt,
+                method: "card",
+                stripePaymentIntentId: pi.id
+            };
+            const nextPayments = [...(Array.isArray(b.payments) ? b.payments : []), paymentEntry];
+            await docRef.update({
+                payments: nextPayments,
+                stripeActiveHold: null,
+                badCC: false,
+                lastEditedAt: nowIso,
+                lastEditedBy: actor,
+                auditLog: admin.firestore.FieldValue.arrayUnion({
+                    ts: nowIso,
+                    user: actor,
+                    msg: `Captured Stripe Hold: ${currency} ${capturedAmt} (${pi.id}).`
+                })
+            });
+            return { ok: true, action, amount: capturedAmt, paymentEntry };
+        } else {
+            await stripe.paymentIntents.cancel(hold.paymentIntentId);
+            await docRef.update({
+                stripeActiveHold: null,
+                lastEditedAt: nowIso,
+                lastEditedBy: actor,
+                auditLog: admin.firestore.FieldValue.arrayUnion({
+                    ts: nowIso,
+                    user: actor,
+                    msg: `Released Stripe Pre-Auth Hold (${hold.paymentIntentId}).`
+                })
+            });
+            return { ok: true, action };
+        }
+    } catch (error) {
+        console.error("Stripe Resolve Hold Error:", error);
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError("internal", error.message);
     }
 });
 
@@ -437,6 +1004,7 @@ exports.processPassportTask = onTaskDispatched({
 
 // 3. CHANNEX.IO 2-WAY WEBHOOK
 exports.channexWebhook = onRequest({
+    secrets: [stripeSecret],
     region: "asia-southeast1",
     memory: "256MiB",
     cors: true
@@ -699,8 +1267,24 @@ exports.channexWebhook = onRequest({
         ];
 
         const customer = booking.customer || body.raw_message?.customer || {};
-        const firstName = sanitizeName(customer.name || customer.first_name || "CHANNEX");
-        const lastName = sanitizeName(customer.surname || customer.last_name || "GUEST");
+        const rawFirst = preserveExactName(customer.name || customer.first_name || "");
+        const rawLast = preserveExactName(customer.surname || customer.last_name || "");
+        let firstName = rawFirst;
+        let lastName = rawLast;
+        if (!firstName && !lastName) {
+            firstName = "CHANNEX";
+            lastName = "GUEST";
+        } else if (!lastName) {
+            const parts = firstName.split(" ").filter(Boolean);
+            if (parts.length > 1) {
+                firstName = parts[0];
+                lastName = parts.slice(1).join(" ");
+            } else {
+                lastName = "GUEST";
+            }
+        } else if (!firstName) {
+            firstName = "GUEST";
+        }
         const bookedTypeStr = [...new Set(roomCategories.filter(Boolean))].join(', ') || "Standard";
 
         const rawEmail = cleanMaskedPii(customer.mail || customer.email);
@@ -794,11 +1378,43 @@ exports.channexWebhook = onRequest({
         if (cleanedGuestNotes) fallbackDetailLines.push(`Guest Notes: ${cleanedGuestNotes}`);
         const detailNotes = fallbackDetailLines.join('\n');
 
+        const guaranteeParsed = extractChannexGuarantee(booking, body);
+        const tryVaultChannexCard = async (bookingRecordId, bookingSummary) => {
+            if (!guaranteeParsed) return null;
+            const gToken = guaranteeParsed.token;
+            if (!gToken || !/^(pm_|card_|tok_)/.test(gToken)) return null;
+            try {
+                const stripe = getStripeClient();
+                const customerId = await ensureStripeCustomerForBooking(stripe, bookingRecordId, bookingSummary);
+                let paymentMethodId = null;
+                let pmObj = null;
+                if (gToken.startsWith("tok_")) {
+                    pmObj = await stripe.paymentMethods.create({ type: "card", card: { token: gToken } });
+                    paymentMethodId = pmObj.id;
+                    await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
+                } else {
+                    paymentMethodId = gToken;
+                    pmObj = await stripe.paymentMethods.retrieve(paymentMethodId);
+                    if (pmObj.customer !== customerId) {
+                        await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
+                    }
+                }
+                await stripe.customers.update(customerId, {
+                    invoice_settings: { default_payment_method: paymentMethodId }
+                });
+                const stripeCard = extractSafePaymentMethodCard(pmObj, "channex");
+                return { stripeCustomerId: customerId, stripePaymentMethodId: paymentMethodId, stripeCard };
+            } catch (vaultErr) {
+                console.warn("[CHANNEX STRIPE VAULT NOTICE]:", vaultErr.message);
+                return null;
+            }
+        };
+
         const bookDateStr = (booking.inserted_at || new Date().toISOString()).split('T')[0];
         const existingBookings = await staffRef.where("bookId", "==", bookId).where("property", "==", targetPropId).get();
 
         if (!existingBookings.empty) {
-            existingBookings.forEach(docSnap => {
+            for (const docSnap of existingBookings.docs) {
                 const currentData = docSnap.data();
                 const hwEffectiveCommission = otaCommission > 0 ? otaCommission : 0;
                 const newTotalFixed = Number(totalPrice.toFixed(2));
@@ -851,7 +1467,11 @@ exports.channexWebhook = onRequest({
                 const notesWithSnapshot = upsertSnapshotOnce(currentData.notes || detailNotes, snapshotBlock);
                 const finalNotes = `${notesWithSnapshot}\n\n[MODIFIED VIA CHANNEX (${modSummary}) - ${new Date().toISOString()}]`.trim();
 
-                batch.update(docSnap.ref, {
+                const vaulted = (!currentData.stripePaymentMethodId && guaranteeParsed)
+                    ? await tryVaultChannexCard(docSnap.id, { ...currentData, email: rawEmail || currentData.email, phone: rawPhone || currentData.phone })
+                    : null;
+
+                const updateFields = {
                     checkIn,
                     checkOut,
                     pax,
@@ -868,10 +1488,22 @@ exports.channexWebhook = onRequest({
                     otaAlertSummary: modSummary,
                     otaAlertAt: new Date().toISOString(),
                     notes: finalNotes,
+                    stripeGuaranteeToken: currentData.stripeGuaranteeToken || generateGuaranteeToken(),
                     lastEditedAt: admin.firestore.FieldValue.serverTimestamp(),
                     lastEditedBy: "CHANNEX_BOT"
-                });
-            });
+                };
+                if (!String(currentData.firstName || "").trim() && firstName) updateFields.firstName = firstName;
+                if (!String(currentData.lastName || "").trim() && lastName) updateFields.lastName = lastName;
+                if (guaranteeParsed?.meta) updateFields.otaCardMeta = guaranteeParsed.meta;
+                if (vaulted) {
+                    updateFields.stripeCustomerId = vaulted.stripeCustomerId;
+                    updateFields.stripePaymentMethodId = vaulted.stripePaymentMethodId;
+                    updateFields.stripeCard = vaulted.stripeCard;
+                    updateFields.badCC = false;
+                }
+
+                batch.update(docSnap.ref, updateFields);
+            }
         } else {
             const recordId = "CX" + Math.random().toString(36).substr(2, 9);
             const newDocRef = staffRef.doc(recordId);
@@ -900,6 +1532,15 @@ exports.channexWebhook = onRequest({
                 guestNotes: cleanedGuestNotes
             });
 
+            const vaulted = await tryVaultChannexCard(recordId, {
+                property: targetPropId,
+                bookId,
+                firstName,
+                lastName,
+                email: rawEmail,
+                phone: rawPhone
+            });
+
             batch.set(newDocRef, {
                 id: recordId,
                 property: targetPropId,
@@ -926,11 +1567,22 @@ exports.channexWebhook = onRequest({
                 refundability: detectedRefundability,
                 status: 'new',
                 notes: snapshotBlock,
+                stripeGuaranteeToken: generateGuaranteeToken(),
+                ...(guaranteeParsed?.meta ? { otaCardMeta: guaranteeParsed.meta } : {}),
+                ...(vaulted ? {
+                    stripeCustomerId: vaulted.stripeCustomerId,
+                    stripePaymentMethodId: vaulted.stripePaymentMethodId,
+                    stripeCard: vaulted.stripeCard
+                } : {}),
                 createdAt: admin.firestore.FieldValue.serverTimestamp(),
                 createdBy: "CHANNEX_BOT",
                 lastEditedAt: admin.firestore.FieldValue.serverTimestamp(),
                 lastEditedBy: "CHANNEX_BOT",
-                auditLog: [{ ts: new Date().toISOString(), user: "CHANNEX_BOT", msg: `Ingested from ${source} (Auto-assigned: ${primaryRoom || 'Unassigned'})` }]
+                auditLog: [{
+                    ts: new Date().toISOString(),
+                    user: "CHANNEX_BOT",
+                    msg: `Ingested from ${source} (Auto-assigned: ${primaryRoom || 'Unassigned'})${vaulted ? ` | Card vaulted (${vaulted.stripeCard.brand.toUpperCase()} •••• ${vaulted.stripeCard.last4})` : ''}`
+                }]
             });
         }
 

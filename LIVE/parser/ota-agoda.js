@@ -3,7 +3,18 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { parseFlexibleDate } from './parser-engine.js';
+import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
+import { getLocalYMD } from '../core/dates.js';
+
+function parseAgodaMoney(text, labelPattern) {
+    const cur = '(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|HKD|MYR|INR|[A-Z]{3}|[$€£¥₩₫])';
+    const inlineRe = new RegExp(`(?:^|\\n)\\s*${labelPattern}(?:\\s*\\([^)]*\\))?[\\s:#]*[-–—]?\\s*(?:${cur})?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)(?!\\s*%)`, 'i');
+    const m = text.match(inlineRe);
+    if (m && m[1]) return parseFloat(m[1].replace(/,/g, '')) || 0;
+    const nextLineRe = new RegExp(`(?:^|\\n)\\s*${labelPattern}(?:\\s*\\([^)]*\\))?[\\s:#]*\\n+\\s*[-–—]?\\s*(?:${cur})?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)(?!\\s*%)`, 'i');
+    const m2 = text.match(nextLineRe);
+    return (m2 && m2[1]) ? (parseFloat(m2[1].replace(/,/g, '')) || 0) : 0;
+}
 
 export function parseAgoda(rawText) {
     if (!rawText) return null;
@@ -20,9 +31,9 @@ export function parseAgoda(rawText) {
     // 2. Guest Name
     let firstName = '';
     let lastName = 'GUEST';
-    const nameMatch = text.match(/(?:guest\s*name|lead\s*guest|booked\s*by)[\s:#]*([A-Za-z\s\.\-\'\`]+)(?:\n|$)/i);
+    const nameMatch = text.match(/(?:^|\n)\s*(?:guest\s*name|lead\s*guest|booked\s*by)[ \t]*[:#]?[ \t]*\n?[ \t]*([^\n\r]+)/i);
     if (nameMatch) {
-        const parts = nameMatch[1].trim().replace(/\s+/g, ' ').split(' ');
+        const parts = nameMatch[1].normalize('NFC').trim().replace(/\s+/g, ' ').split(' ');
         firstName = parts[0] || '';
         lastName = parts.slice(1).join(' ') || 'GUEST';
     }
@@ -40,7 +51,7 @@ export function parseAgoda(rawText) {
     const inMatch = text.match(/(?:check-in|arrival|stay\s*dates)[\s:#]*([^\n\r]+)/i);
     const outMatch = text.match(/(?:check-out|departure)[\s:#]*([^\n\r]+)/i);
     if (inMatch) checkIn = parseFlexibleDate(inMatch[1]);
-    if (outMatch) checkOut = parseFlexibleDate(outMatch[1]);
+    if (outMatch) checkOut = parseFlexibleDate(outMatch[1], checkIn || null);
 
     // 5. Booking Date
     let bookDate = '';
@@ -62,30 +73,18 @@ export function parseAgoda(rawText) {
         unitCount = pax;
     }
 
-    // 7. Total Price, Commission & Net Payout
-    let totalPrice = 0;
-    let explicitNet = null;
-    let commissionAmt = 0;
+    // 7. Total Price, Commission & Net Payout (never invent hardcoded %)
+    let totalPrice = parseAgodaMoney(text, '(?:total\\s*price|customer\\s*price|booking\\s*amount|total\\s*selling\\s*price|gross\\s*amount|reference\\s*sell\\s*rate|sell\\s*rate|total\\s*charge)');
+    const netParsed = parseAgodaMoney(text, '(?:net\\s*amount|net\\s*rate|property\\s*payout|payable\\s*to\\s*hotel|total\\s*payable\\s*to\\s*property|ycs\\s*rate|net\\s*payout|amount\\s*payable|you\\s*receive|payout)');
+    let explicitNet = netParsed > 0 ? netParsed : null;
+    let commissionAmt = parseAgodaMoney(text, '(?:agoda\\s*)?commission(?:\\s*(?:amount|fee))?');
 
-    const totalMatch = text.match(/(?:total\s*price|customer\s*price|booking\s*amount)[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
-    if (totalMatch) totalPrice = parseFloat(totalMatch[1].replace(/,/g, '')) || 0;
-
-    const netMatch = text.match(/(?:net\s*amount|property\s*payout|payable\s*to\s*hotel|ycs\s*rate)[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
-    if (netMatch) explicitNet = parseFloat(netMatch[1].replace(/,/g, ''));
-
-    const commMatch = text.match(/commission[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
-    if (commMatch) commissionAmt = parseFloat(commMatch[1].replace(/,/g, '')) || 0;
-
-    if (explicitNet === null && totalPrice > 0) {
-        if (commissionAmt > 0) {
-            explicitNet = Number((totalPrice - commissionAmt).toFixed(2));
-        } else {
-            const defaultRate = parseFloat(window.currentPropertyConfig?.commissions?.agoda || 18);
-            commissionAmt = Number((totalPrice * (defaultRate / 100)).toFixed(2));
-            explicitNet = Number((totalPrice - commissionAmt).toFixed(2));
-        }
+    if (explicitNet === null && totalPrice > 0 && commissionAmt > 0) {
+        explicitNet = Number(Math.max(0, totalPrice - commissionAmt).toFixed(2));
     } else if (explicitNet !== null && commissionAmt === 0 && totalPrice > explicitNet) {
         commissionAmt = Number((totalPrice - explicitNet).toFixed(2));
+    } else if (totalPrice === 0 && explicitNet !== null) {
+        totalPrice = Number((explicitNet + commissionAmt).toFixed(2));
     }
 
     // 8. Room Category
@@ -107,8 +106,27 @@ export function parseAgoda(rawText) {
         refundability = 'ref';
     }
 
-    // 10. Payments: never auto-generate payment lines
+    // 10. Payments: emit ONLY when explicitly marked as Agoda Collect / UPC / Prepaid
+    const isAgodaPrepaid = /agoda\s*collect|\bupc\b|virtual\s*(?:credit\s*)?card|electronic\s*card|prepaid(?:\s*by\s*agoda)?|payment\s*collect:\s*ota/i.test(text);
+    const payDate = checkIn || bookDate || getLocalYMD(new Date());
     const payments = [];
+    if (isAgodaPrepaid && totalPrice > 0) {
+        const netPaid = explicitNet !== null ? explicitNet : totalPrice;
+        if (netPaid > 0) {
+            payments.push({
+                date: payDate,
+                amt: Number(netPaid.toFixed(2)),
+                method: 'ago-pay'
+            });
+        }
+        if (commissionAmt > 0) {
+            payments.push({
+                date: payDate,
+                amt: Number(commissionAmt.toFixed(2)),
+                method: 'ago-kp'
+            });
+        }
+    }
 
     // 11. Contact Details
     let phone = '';
@@ -129,31 +147,24 @@ export function parseAgoda(rawText) {
         specialRequests = reqMatch[1].trim();
     }
 
-    // Duration & Average Daily Rate
-    let nights = 1;
-    if (checkIn && checkOut) {
-        const ms = new Date(checkOut) - new Date(checkIn);
-        nights = Math.max(1, Math.round(ms / 86400000)) || 1;
-    }
-    const avgNightly = totalPrice > 0 ? (totalPrice / nights).toFixed(2) : '0.00';
+    const formattedNote = buildOriginalBookingNote({
+        source: 'AGODA',
+        bookId,
+        bookDate,
+        checkIn,
+        checkOut,
+        bookedType,
+        unitCount,
+        pax,
+        totalPrice,
+        netPrice: explicitNet,
+        commission: commissionAmt,
+        policy: refundability,
+        country,
+        guestNotes: specialRequests
+    });
 
-    // Standard Note Block
-    const noteLines = [
-        `--- ORIGINAL OTA BOOKING ---`,
-        `Source: AGODA`,
-        `Book ID: ${bookId}`,
-        `Dates: ${checkIn || '--'} to ${checkOut || '--'} (${nights} Night${nights > 1 ? 's' : ''})`,
-        `Booked: ${bookedType || '--'}`,
-        `Units (Rooms/Beds): ${unitCount}`,
-        `Pax: ${pax}`,
-        `Total: ฿${totalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Net Payout: ฿${explicitNet !== null ? explicitNet.toFixed(2) : '--'} (Commission: ฿${commissionAmt.toFixed(2)})`,
-        `Avg Nightly: ฿${parseFloat(avgNightly).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `----------------------------`,
-        `• Policy: ${refundability.toUpperCase()}`
-    ];
-    if (country) noteLines.push(`• Nationality: ${country}`);
-    if (specialRequests) noteLines.push(`• Special Request: ${specialRequests}`);
+    const hasKpPayment = payments.some(p => p.method.endsWith('-kp'));
 
     return {
         source: 'agoda',
@@ -169,6 +180,7 @@ export function parseAgoda(rawText) {
         bookDate,
         totalPrice,
         netPrice: explicitNet,
+        netOverride: explicitNet !== null && !hasKpPayment,
         netVerified: explicitNet !== null,
         nightlyRates: [],
         isAverageRate: true,
@@ -179,6 +191,6 @@ export function parseAgoda(rawText) {
         refundability,
         payments,
         status: 'future',
-        notes: noteLines.join('\n')
+        notes: formattedNote
     };
 }

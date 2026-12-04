@@ -182,7 +182,7 @@ export const saveBooking = async (keepOpen = false) => {
 
         const seenAssigned = new Set();
         for (const r of assignedRooms) {
-            const norm = r.toUpperCase();
+            const norm = normSwapRoom(r);
             if (seenAssigned.has(norm)) {
                 if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
                 if (window.lucide) window.lucide.createIcons();
@@ -194,12 +194,17 @@ export const saveBooking = async (keepOpen = false) => {
         if (assignedRooms.length > 0 && isOccupyingBooking(stat, true)) {
             const occupiedNow = window.getOccupiedRooms ? window.getOccupiedRooms(cI, cO, id) : new Set();
             for (const r of assignedRooms) {
-                if (occupiedNow.has(r.toUpperCase())) {
+                const isOccupied = window.isRoomOccupied
+                    ? window.isRoomOccupied(r, occupiedNow)
+                    : occupiedNow.has(String(r).trim().toUpperCase());
+                if (isOccupied) {
+                    const rNorm = normSwapRoom(r);
                     const conflict = getStaff().find(s => {
                         if (s.id === id || toCanonicalPropId(s.property) !== curProp) return false;
-                        if (!isOccupyingBooking(s.status, true)) return false;
+                        const sRooms = getRooms(s);
+                        if (!isOccupyingBooking(s.status, sRooms.some(Boolean))) return false;
                         if (parseYMD(cI) >= parseYMD(s.checkOut) || parseYMD(cO) <= parseYMD(s.checkIn)) return false;
-                        return getRooms(s).includes(r);
+                        return sRooms.some(rm => normSwapRoom(rm) === rNorm);
                     });
                     if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
                     if (window.lucide) window.lucide.createIcons();
@@ -256,6 +261,12 @@ export const saveBooking = async (keepOpen = false) => {
             notes: $('guest-notes')?.value || '',
             volCalId: $('guest-modal')?.dataset?.volCalId || ext?.volCalId || null,
             volLedgerKey: $('guest-modal')?.dataset?.volLedgerKey || ext?.volLedgerKey || null,
+            stripeGuaranteeToken: ext?.stripeGuaranteeToken || window.activeBookingStripeState?.stripeGuaranteeToken || Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join(''),
+            stripeCustomerId: ext?.stripeCustomerId || window.activeBookingStripeState?.stripeCustomerId || '',
+            stripePaymentMethodId: ext?.stripePaymentMethodId || window.activeBookingStripeState?.stripePaymentMethodId || '',
+            stripeCard: ext?.stripeCard || window.activeBookingStripeState?.stripeCard || null,
+            stripeActiveHold: ext?.stripeActiveHold !== undefined ? ext.stripeActiveHold : (window.activeBookingStripeState?.stripeActiveHold || null),
+            otaCardMeta: ext?.otaCardMeta || window.activeBookingStripeState?.otaCardMeta || null,
             createdAt: ext?.createdAt || now,
             createdBy: ext?.createdBy || userEmail,
             lastEditedAt: now,
@@ -875,6 +886,11 @@ export const confirmMerge = async () => {
     });
 
     try {
+        const stripeCarry = allStays.find(b => b.stripePaymentMethodId && b.stripeCustomerId) || null;
+        const holdCarry = allStays.find(b => b.stripeActiveHold?.paymentIntentId)?.stripeActiveHold || null;
+        const otaCardCarry = allStays.find(b => b.otaCardMeta)?.otaCardMeta || null;
+        const tokenCarry = primary.stripeGuaranteeToken || allStays.find(b => b.stripeGuaranteeToken)?.stripeGuaranteeToken || '';
+
         const batch = writeBatch(db);
         batch.update(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), {
             checkIn: earliestIn,
@@ -890,6 +906,14 @@ export const confirmMerge = async () => {
             payments: combinedPayments,
             extraCharges: combinedCharges,
             extended: true,
+            ...(stripeCarry ? {
+                stripeCustomerId: stripeCarry.stripeCustomerId,
+                stripePaymentMethodId: stripeCarry.stripePaymentMethodId,
+                stripeCard: stripeCarry.stripeCard || null
+            } : {}),
+            ...(holdCarry ? { stripeActiveHold: holdCarry } : {}),
+            ...(otaCardCarry ? { otaCardMeta: otaCardCarry } : {}),
+            ...(tokenCarry ? { stripeGuaranteeToken: tokenCarry } : {}),
             notes: ((primary.notes || '') + mergeNotes).trim(),
             lastEditedAt: now,
             lastEditedBy: userEmail,
@@ -2056,6 +2080,7 @@ export const confirmSwapChain = async () => {
             const mergeNote = buildMergeRecordNote(primary, absorbed);
 
             const nextRooms = (primary.rooms || []).filter(r => r && r !== '__PLACING__');
+            const carryCard = !primary.stripePaymentMethodId && absorbed.stripePaymentMethodId && absorbed.stripeCustomerId;
             stageUpdate(primary.id, {
                 rooms: nextRooms,
                 room: nextRooms[0] || '',
@@ -2069,6 +2094,13 @@ export const confirmSwapChain = async () => {
                 payments: combinedPayments,
                 extraCharges: combinedCharges,
                 extended: true,
+                ...(carryCard ? {
+                    stripeCustomerId: absorbed.stripeCustomerId,
+                    stripePaymentMethodId: absorbed.stripePaymentMethodId,
+                    stripeCard: absorbed.stripeCard || null
+                } : {}),
+                ...(!primary.stripeActiveHold && absorbed.stripeActiveHold ? { stripeActiveHold: absorbed.stripeActiveHold } : {}),
+                ...(!primary.otaCardMeta && absorbed.otaCardMeta ? { otaCardMeta: absorbed.otaCardMeta } : {}),
                 notes: ((primary.notes || '') + mergeNote).trim()
             }, `Swapped & merged with ${absorbed.bookId || absorbed.id} (${earliestIn} -> ${latestOut})`);
 

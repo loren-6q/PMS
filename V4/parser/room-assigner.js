@@ -121,23 +121,32 @@ export function suggestRoomsForBooking(bookingParams) {
     const sIn = parseYMD(checkIn);
     const sOut = parseYMD(checkOut);
 
-    // Precompute occupied room IDs (uppercase)
+    const normAssignRoomKey = rid => {
+        if (!rid) return '';
+        const ui = window.dbToUiRoom ? window.dbToUiRoom(rid) : rid;
+        return String(ui || rid).trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+    };
+
+    // Precompute occupied room IDs (uppercase + canonical normalized)
     const occupiedSet = new Set();
+    const occupiedNormSet = new Set();
     staffBookings.forEach(b => {
         const bProp = window.toCanonicalPropId ? window.toCanonicalPropId(b.property) : b.property;
         if (bProp !== curProp) return;
 
         const rList = Array.isArray(b.rooms) && b.rooms.length ? b.rooms : (b.room ? [b.room] : []);
-        const isUnassigned = rList.length === 0 || rList[0] === "";
+        const hasAssignedRoom = rList.some(Boolean);
         const isOccupying = window.isOccupyingBooking
-            ? window.isOccupyingBooking(b.status, isUnassigned)
+            ? window.isOccupyingBooking(b.status, hasAssignedRoom)
             : (b.status !== 'cancelled' && b.status !== 'noshow');
 
         if (!isOccupying) return;
 
         if (sIn < parseYMD(b.checkOut) && parseYMD(b.checkIn) < sOut) {
             rList.forEach(rid => {
-                if (rid) occupiedSet.add(String(rid).trim().toUpperCase());
+                if (!rid) return;
+                occupiedSet.add(String(rid).trim().toUpperCase());
+                occupiedNormSet.add(normAssignRoomKey(rid));
             });
         }
     });
@@ -214,8 +223,9 @@ export function suggestRoomsForBooking(bookingParams) {
         // 3. Filter candidate rooms free of date collisions and not yet claimed by an earlier slot
         const availableRooms = matchingRooms.filter(room => {
             const upperId = String(room.id).trim().toUpperCase();
+            const normId = normAssignRoomKey(room.id);
             if (alreadyClaimedInBooking.has(upperId)) return false;
-            return !occupiedSet.has(upperId);
+            return !occupiedSet.has(upperId) && !occupiedNormSet.has(normId);
         });
 
         if (availableRooms.length === 0) {

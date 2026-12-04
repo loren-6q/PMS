@@ -307,7 +307,7 @@ export function checkMissing() {
 
     const isLikelyGuestName = (txt) => {
         if (!txt || txt.length < 2 || txt.length > 60) return false;
-        if (!/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(txt)) return false;
+        if ((txt.match(/\p{L}/gu) || []).length < 2) return false;
         if (/^(guest name|booked on|check-in|check-out|rooms|status|price|commission|booking number|total|net|view|print)$/i.test(txt)) return false;
         return true;
     };

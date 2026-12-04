@@ -159,16 +159,9 @@ export function parseOtaClipboardText(rawText) {
             result.bookedTypes = Array(result.unitCount || 1).fill(result.bookedType);
         }
 
-        if (result.netPrice === null && result.totalPrice > 0) {
-            const commissions = window.currentPropertyConfig?.commissions || {};
-            const channelRate = parseFloat(commissions[result.source] || commissions.default || 0);
-            if (channelRate > 0) {
-                result.netPrice = Number((result.totalPrice * (1 - (channelRate / 100))).toFixed(2));
-                result.netIsEstimated = true;
-            }
+        if (!Array.isArray(result.payments)) {
+            result.payments = [];
         }
-
-        result.payments = [];
 
         if (!result.bookDate) {
             result.bookDate = getLocalYMD(new Date());

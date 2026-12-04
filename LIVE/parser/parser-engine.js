@@ -77,6 +77,67 @@ export function parseFlexibleDate(rawStr, referenceYmd = null) {
     return '';
 }
 
+export function buildOriginalBookingNote({
+    source = 'other',
+    bookId = '--',
+    bookDate = '',
+    checkIn = '',
+    checkOut = '',
+    bookedType = '--',
+    unitCount = 1,
+    pax = 1,
+    eta = '',
+    totalPrice = 0,
+    netPrice = null,
+    commission = 0,
+    policy = '',
+    country = '',
+    guestNotes = ''
+}) {
+    let nights = 1;
+    if (checkIn && checkOut && checkIn < checkOut) {
+        nights = Math.max(1, Math.round((new Date(checkOut + 'T12:00:00Z') - new Date(checkIn + 'T12:00:00Z')) / 86400000)) || 1;
+    }
+    const fmt = v => `฿${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const totalNum = Number(totalPrice || 0);
+    const commNum = Number(commission || 0);
+    const netNum = (netPrice !== null && netPrice !== undefined && !isNaN(Number(netPrice)))
+        ? Number(netPrice)
+        : Math.max(0, totalNum - commNum);
+    const avgNightly = totalNum > 0 ? totalNum / nights : 0;
+    const units = Math.max(1, Number(unitCount || 1));
+
+    const headerDate = bookDate ? ` ${bookDate}` : '';
+    const roomLine = [
+        `${bookedType || '--'}${units > 1 ? ` x${units}` : ''}`,
+        `Pax: ${pax || 1}`,
+        eta ? `ETA: ${eta}` : ''
+    ].filter(Boolean).join(' | ');
+
+    const finParts = [
+        `Total: ${fmt(totalNum)}`,
+        `Original Net: ${fmt(netNum)}`
+    ];
+    if (commNum > 0) finParts.push(`KP/Deposit: ${fmt(commNum)}`);
+
+    const lines = [
+        `--- ORIGINAL BOOKING${headerDate} ---`,
+        `${String(source || 'other').toUpperCase()} ${bookId || '--'}`,
+        `${checkIn || '--'} -> ${checkOut || '--'} (${nights} nt${nights === 1 ? '' : 's'})`,
+        roomLine,
+        finParts.join(' | '),
+        `Average Nightly Price: ${fmt(avgNightly)}`
+    ];
+
+    const metaParts = [];
+    if (policy && String(policy).toLowerCase() !== 'unknown') metaParts.push(`Policy: ${String(policy).toUpperCase()}`);
+    if (country) metaParts.push(`Nationality: ${country}`);
+    if (metaParts.length > 0) lines.push(metaParts.join(' | '));
+    if (guestNotes) lines.push(`Guest Notes: ${guestNotes}`);
+
+    return lines.join('\n');
+}
+
 // --------------------------------------------------------------------------
 // 2. MASTER MULTI-CHANNEL OTA ROUTER
 // --------------------------------------------------------------------------
@@ -98,16 +159,9 @@ export function parseOtaClipboardText(rawText) {
             result.bookedTypes = Array(result.unitCount || 1).fill(result.bookedType);
         }
 
-        if (result.netPrice === null && result.totalPrice > 0) {
-            const commissions = window.currentPropertyConfig?.commissions || {};
-            const channelRate = parseFloat(commissions[result.source] || commissions.default || 0);
-            if (channelRate > 0) {
-                result.netPrice = Number((result.totalPrice * (1 - (channelRate / 100))).toFixed(2));
-                result.netIsEstimated = true;
-            }
+        if (!Array.isArray(result.payments)) {
+            result.payments = [];
         }
-
-        result.payments = [];
 
         if (!result.bookDate) {
             result.bookDate = getLocalYMD(new Date());

@@ -116,6 +116,14 @@
                      <label class="label-base">Admin Password</label>
                      <input type="text" id="prop-admin-password" placeholder="Default: admin123" class="table-input font-mono font-bold">
                  </div>
+                    <div>
+                        <label class="label-base">TM30 Portal Username</label>
+                        <input type="text" id="prop-tm30-user" placeholder="TM30 login email / username" class="table-input font-mono font-medium">
+                    </div>
+                    <div>
+                        <label class="label-base">TM30 Portal Password</label>
+                        <input type="password" id="prop-tm30-pass" placeholder="TM30 portal password" autocomplete="off" class="table-input font-mono font-medium">
+                    </div>
                 </div>
             </div>
 
@@ -201,6 +209,16 @@
                         <button type="button" onclick="window.openAddOtaPaymentModal()" class="btn-setup-prev !text-[9px] !py-0.5">
                             <i data-lucide="plus" size="10"></i> + Add OTA
                         </button>
+                    </div>
+
+                    <div class="bg-indigo-50/60 p-2 border border-indigo-200 rounded text-xs flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div class="shrink-0">
+                            <span class="text-[9.5px] font-black uppercase text-indigo-900 flex items-center gap-1">
+                                <i data-lucide="lock" size="11" class="text-indigo-600"></i> Stripe Card Vault Key
+                            </span>
+                            <span class="text-[9px] text-slate-500 block">Used for guest card links, holds &amp; off-session charges.</span>
+                        </div>
+                        <input type="text" id="prop-stripe-pk" placeholder="pk_live_... or pk_test_..." class="table-input font-mono !text-[10.5px] flex-1 bg-white">
                     </div>
 
                     <div class="overflow-x-auto border border-slate-200 rounded bg-white">

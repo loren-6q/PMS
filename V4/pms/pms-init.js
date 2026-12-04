@@ -472,9 +472,9 @@ window.switchTab = t => {
     }
 
     if (t === 'database') {
-        const navSearchVal = $('guest-search')?.value.trim() || window.searchTerm || '';
+        const navSearchVal = $('guest-search')?.value.trim() ?? '';
         const dbNameInput = $('db-filter-name');
-        if (dbNameInput && navSearchVal) dbNameInput.value = navSearchVal;
+        if (dbNameInput) dbNameInput.value = navSearchVal;
     }
 
     if (t === 'calendar' && window.render) window.render();
@@ -649,10 +649,35 @@ export const init = async () => {
             const isModalOpen = modal && (modal.classList.contains('active') || window.getComputedStyle(modal).display !== 'none');
             if (isModalOpen) {
                 if (rId) {
+                    const cI = $('check-in')?.value;
+                    const cO = $('check-out')?.value;
+                    const cId = $('guest-id')?.value || null;
+                    const curStat = $('guest-status-hidden')?.value || 'future';
+                    const occ = (cI && cO && window.getOccupiedRooms) ? window.getOccupiedRooms(cI, cO, cId) : new Set();
+                    const isOcc = window.isRoomOccupied
+                        ? window.isRoomOccupied(rId, occ)
+                        : occ.has(String(rId).trim().toUpperCase());
+                    const needsOccCheck = typeof window.isOccupyingBooking === 'function'
+                        ? window.isOccupyingBooking(curStat, true)
+                        : true;
+
+                    if (needsOccCheck && isOcc) {
+                        if (window.customAlert) {
+                            window.customAlert(
+                                "Room Occupied",
+                                `Room ${rId} is already occupied during ${cI} → ${cO}.\n\nPlease pick an open room or use Swap (↔) to rearrange rooms.`
+                            );
+                        }
+                        return;
+                    }
+
                     const curSelects = Array.from($$('.assigned-room-select'));
-                    const emptySelect = curSelects.find(s => !s.value);
-                    if (emptySelect) emptySelect.value = rId;
-                    else if (!curSelects.some(s => s.value === rId) && window.addRoomSelect) window.addRoomSelect(rId);
+                    const alreadySelected = curSelects.some(s => s.value && (window.matchesRoom ? window.matchesRoom(s.value, rId) : s.value === rId));
+                    if (!alreadySelected) {
+                        const emptySelect = curSelects.find(s => !s.value);
+                        if (emptySelect) emptySelect.value = rId;
+                        else if (window.addRoomSelect) window.addRoomSelect(rId);
+                    }
                     if (window.updateAvailableRooms) window.updateAvailableRooms();
                 }
                 return;
@@ -660,6 +685,10 @@ export const init = async () => {
             if (window.quickAdd) window.quickAdd(rId, new Date(dStr + "T12:00:00Z"));
         });
     }
+
+    if ($('db-filter-preset')) $('db-filter-preset').value = 'all';
+    if ($('db-filter-start')) $('db-filter-start').value = '';
+    if ($('db-filter-end')) $('db-filter-end').value = '';
 
     window.addEventListener('resize', () => {
         if ($('calendar-view')?.style.display !== 'none' && window.render) window.render();

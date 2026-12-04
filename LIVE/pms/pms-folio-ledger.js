@@ -4,9 +4,12 @@
 // ==========================================================================
 
 import { parseYMD, getLocalYMD, getNearestEvent } from '../core/dates.js';
-import { roundCurrency } from '../core/money.js';
+import { roundCurrency, formatCurrency, getCurrencySymbol } from '../core/money.js';
 import { resolveRoomCategory } from '../core/properties.js';
 import { getCmStayQuote } from '../cm/cm-ripple.js';
+import { functions } from '../core/config.js';
+import { customAlert, showToast } from '../core/ui-dialogs.js';
+import { httpsCallable } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -80,8 +83,7 @@ export const calcFinancials = () => {
 
     const nEl = $('net-price');
     if (nEl && nEl.dataset.override !== 'true') {
-        const src = $('booking-source')?.value;
-        nEl.value = (cD > 0 ? tot - cD : (src === 'booking.com' || src === 'agoda' ? tot * 0.815 : (src === 'airbnb' ? tot * 0.845 : tot))).toFixed(2);
+        nEl.value = (cD > 0 ? tot - cD : tot).toFixed(2);
     }
 };
 
@@ -453,7 +455,386 @@ export const confirmExtension = async () => {
 };
 
 // --------------------------------------------------------------------------
-// 5. GLOBAL WINDOW EXPORTS
+// 5. STRIPE CARD VAULT, PRE-AUTHORIZATION HOLDS & OFF-SESSION CHARGES
+// --------------------------------------------------------------------------
+
+let pmsStripeInstance = null;
+let pmsStripePk = '';
+let pmsCardElement = null;
+let pendingStripeSetup = null;
+let activeStripeModalMode = null;
+
+function setBadCcBoxState(isBad) {
+    const bcc = $('bad-cc-box');
+    if (!bcc) return;
+    bcc.dataset.bad = isBad ? 'true' : 'false';
+    bcc.innerHTML = isBad ? '<span class="text-white text-[10px] font-black">X</span>' : '';
+    bcc.className = `w-3.5 h-3.5 border-2 border-slate-300 rounded mt-0.5 flex items-center justify-center ${isBad ? 'bg-red-500 border-red-600' : ''}`;
+}
+
+function getActiveCurrency() {
+    return String(window.currentPropertyConfig?.currency || 'THB').toUpperCase();
+}
+
+export const renderStripeCardPanel = (state = window.activeBookingStripeState) => {
+    const panel = $('stripe-card-panel');
+    const statusEl = $('stripe-card-status');
+    const holdBanner = $('stripe-hold-banner');
+    const holdInfo = $('stripe-hold-info');
+    const holdBtn = $('btn-stripe-hold');
+    const chargeBtn = $('btn-stripe-charge');
+    const saveBtn = $('btn-stripe-save');
+    if (!panel || !statusEl) return;
+
+    if (!state || !state.id) {
+        panel.classList.add('hidden');
+        return;
+    }
+    panel.classList.remove('hidden');
+    statusEl.innerHTML = '';
+
+    const hasVaultCard = Boolean(state.stripeCustomerId && state.stripePaymentMethodId);
+    const card = state.stripeCard;
+
+    if (hasVaultCard) {
+        const badge = document.createElement('span');
+        badge.className = 'px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 uppercase truncate';
+        const brand = String(card?.brand || 'CARD').toUpperCase();
+        const last4 = card?.last4 ? `•••• ${card.last4}` : 'SAVED';
+        const exp = (card?.expMonth && card?.expYear) ? ` (${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)})` : '';
+        badge.textContent = `🔒 ${brand} ${last4}${exp}`;
+        statusEl.appendChild(badge);
+        if (holdBtn) holdBtn.classList.remove('hidden');
+        if (chargeBtn) chargeBtn.classList.remove('hidden');
+        if (saveBtn) saveBtn.textContent = 'Replace';
+    } else if (state.otaCardMeta?.last4) {
+        const badge = document.createElement('span');
+        badge.className = 'px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 uppercase truncate';
+        const brand = String(state.otaCardMeta.brand || 'OTA CARD').toUpperCase();
+        const vcc = state.otaCardMeta.isVirtual ? ' (VCC)' : '';
+        badge.textContent = `OTA ${brand} •••• ${state.otaCardMeta.last4}${vcc} (Not tokenized)`;
+        statusEl.appendChild(badge);
+        if (holdBtn) holdBtn.classList.add('hidden');
+        if (chargeBtn) chargeBtn.classList.add('hidden');
+        if (saveBtn) saveBtn.textContent = '+ Card';
+    } else {
+        const txt = document.createElement('span');
+        txt.className = 'text-slate-400 uppercase';
+        txt.textContent = 'No Saved Card in Stripe';
+        statusEl.appendChild(txt);
+        if (holdBtn) holdBtn.classList.add('hidden');
+        if (chargeBtn) chargeBtn.classList.add('hidden');
+        if (saveBtn) saveBtn.textContent = '+ Card';
+    }
+
+    const hold = state.stripeActiveHold;
+    if (holdBanner && holdInfo) {
+        if (hold && hold.paymentIntentId) {
+            holdInfo.textContent = `ACTIVE HOLD: ${formatCurrency(hold.amount, hold.currency || getActiveCurrency(), true)}`;
+            holdBanner.classList.remove('hidden');
+        } else {
+            holdBanner.classList.add('hidden');
+            holdInfo.textContent = '';
+        }
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+};
+
+export const copyCardGuaranteeLink = async () => {
+    const state = window.activeBookingStripeState;
+    const bookingId = state?.id || $('guest-id')?.value?.trim();
+    if (!bookingId) {
+        return customAlert('Save Booking First', 'Please save this booking before generating a guest card link.');
+    }
+
+    try {
+        let token = state?.stripeGuaranteeToken || '';
+        if (!token) {
+            const ensureFn = httpsCallable(functions, 'ensureBookingGuaranteeLink');
+            const res = await ensureFn({ bookingId });
+            token = res.data?.token || '';
+            if (state) state.stripeGuaranteeToken = token;
+        }
+        if (!token) throw new Error('Could not generate card guarantee token.');
+
+        const url = new URL('book.html', window.location.href);
+        url.searchParams.set('guarantee', bookingId);
+        url.searchParams.set('t', token);
+        const linkStr = url.toString();
+
+        try {
+            await navigator.clipboard.writeText(linkStr);
+            showToast('Card Link Copied', 'Send to guest to securely save their card in Stripe (no charge today).');
+        } catch (clipErr) {
+            customAlert('Guest Stripe Card Link', linkStr);
+        }
+    } catch (err) {
+        customAlert('Link Error', err?.message || 'Could not create guest card link.');
+    }
+};
+
+export const openStripeCardModal = async (mode = 'save') => {
+    const state = window.activeBookingStripeState;
+    const bookingId = state?.id || $('guest-id')?.value?.trim();
+    if (!bookingId) {
+        return customAlert('Save Booking First', 'Please save this reservation before attaching or charging a card.');
+    }
+
+    activeStripeModalMode = mode;
+    const titleEl = $('stripe-modal-title');
+    const saveSec = $('stripe-save-section');
+    const amtSec = $('stripe-amount-section');
+    const errEl = $('stripe-pms-error');
+    const confirmBtn = $('stripe-pms-confirm-btn');
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+
+    const tot = Number($('total-price')?.value) || 0;
+    let paid = 0;
+    $$('.payment-row').forEach(r => { paid += Number(r.querySelector('.pay-amt')?.value) || 0; });
+    const due = Math.max(0, roundCurrency(tot - paid, getActiveCurrency()));
+
+    if (mode === 'save') {
+        if (titleEl) titleEl.textContent = state?.stripePaymentMethodId ? 'Replace Saved Stripe Card' : 'Save Card to Stripe Vault';
+        if (saveSec) saveSec.classList.remove('hidden');
+        if (amtSec) amtSec.classList.add('hidden');
+        if (confirmBtn) {
+            confirmBtn.textContent = 'Save Card';
+            confirmBtn.className = 'btn-modal bg-indigo-600 hover:bg-indigo-700 text-white text-xs !py-1 !px-4 shadow-sm cursor-pointer';
+            confirmBtn.disabled = true;
+        }
+        const holderInput = $('stripe-pms-holder');
+        if (holderInput) {
+            holderInput.value = `${$('first-name')?.value || ''} ${$('last-name')?.value || ''}`.trim();
+        }
+    } else {
+        if (saveSec) saveSec.classList.add('hidden');
+        if (amtSec) amtSec.classList.remove('hidden');
+
+        const cardInfoEl = $('stripe-amount-card-info');
+        if (cardInfoEl) {
+            const c = state?.stripeCard || {};
+            const cardTxt = c.last4 ? `${String(c.brand || 'CARD').toUpperCase()} •••• ${c.last4}` : 'Saved Stripe Card';
+            cardInfoEl.textContent = `Card on File: ${cardTxt}`;
+        }
+
+        const sym = getCurrencySymbol(getActiveCurrency());
+        const lblEl = $('stripe-amount-label');
+        const amtInput = $('stripe-action-amount');
+        const descInput = $('stripe-action-desc');
+        if (mode === 'hold') {
+            if (titleEl) titleEl.textContent = 'Pre-Authorize Hold (Manual Capture)';
+            if (lblEl) lblEl.textContent = `Hold Amount (${sym})`;
+            if (amtInput) amtInput.value = due > 0 ? due : '';
+            if (descInput) descInput.value = `Pre-auth hold ${state?.bookId || bookingId}`;
+            if (confirmBtn) {
+                confirmBtn.textContent = 'Place Hold';
+                confirmBtn.className = 'btn-modal bg-amber-600 hover:bg-amber-700 text-white text-xs !py-1 !px-4 shadow-sm cursor-pointer';
+                confirmBtn.disabled = false;
+            }
+        } else if (mode === 'capture') {
+            const holdAmt = Number(state?.stripeActiveHold?.amount) || due;
+            if (titleEl) titleEl.textContent = 'Capture Pre-Auth Hold';
+            if (lblEl) lblEl.textContent = `Capture Amount (${sym})`;
+            if (amtInput) amtInput.value = holdAmt > 0 ? holdAmt : '';
+            if (descInput) descInput.value = `Capture hold ${state?.bookId || bookingId}`;
+            if (confirmBtn) {
+                confirmBtn.textContent = 'Capture Funds';
+                confirmBtn.className = 'btn-modal bg-emerald-600 hover:bg-emerald-700 text-white text-xs !py-1 !px-4 shadow-sm cursor-pointer';
+                confirmBtn.disabled = false;
+            }
+        } else {
+            if (titleEl) titleEl.textContent = 'Charge Saved Stripe Card';
+            if (lblEl) lblEl.textContent = `Charge Amount (${sym})`;
+            if (amtInput) amtInput.value = due > 0 ? due : '';
+            if (descInput) descInput.value = `Folio payment ${state?.bookId || bookingId}`;
+            if (confirmBtn) {
+                confirmBtn.textContent = 'Charge Now';
+                confirmBtn.className = 'btn-modal bg-emerald-600 hover:bg-emerald-700 text-white text-xs !py-1 !px-4 shadow-sm cursor-pointer';
+                confirmBtn.disabled = false;
+            }
+        }
+    }
+
+    const modal = $('stripe-card-modal');
+    if (modal) {
+        modal.classList.add('active');
+        modal.style.display = 'flex';
+    }
+
+    if (mode === 'save') {
+        try {
+            pendingStripeSetup = null;
+            const createIntentFn = httpsCallable(functions, 'createBookingSetupIntent');
+            const res = await createIntentFn({ bookingId });
+            const pk = res.data?.publishableKey || window.currentPropertyConfig?.stripePublishableKey || '';
+            if (!pk) throw new Error('Set the Stripe Publishable Key in Setup Wizard -> Step 1 first.');
+            if (!window.Stripe) throw new Error('Stripe.js failed to load.');
+
+            pendingStripeSetup = res.data;
+            if (!pmsStripeInstance || pmsStripePk !== pk) {
+                pmsStripeInstance = window.Stripe(pk);
+                pmsStripePk = pk;
+                pmsCardElement = null;
+            }
+            const mountTarget = $('stripe-pms-card-element');
+            if (mountTarget) {
+                if (pmsCardElement) {
+                    try { pmsCardElement.unmount(); } catch (e) {}
+                }
+                const elements = pmsStripeInstance.elements();
+                pmsCardElement = elements.create('card', {
+                    hidePostalCode: true,
+                    style: {
+                        base: { color: '#0f172a', fontSize: '13px', '::placeholder': { color: '#94a3b8' } },
+                        invalid: { color: '#e11d48', iconColor: '#e11d48' }
+                    }
+                });
+                pmsCardElement.mount(mountTarget);
+                pmsCardElement.on('change', ev => {
+                    if (errEl) {
+                        if (ev.error) { errEl.textContent = ev.error.message; errEl.classList.remove('hidden'); }
+                        else { errEl.textContent = ''; errEl.classList.add('hidden'); }
+                    }
+                });
+            }
+            if (confirmBtn) confirmBtn.disabled = false;
+        } catch (err) {
+            if (errEl) {
+                errEl.textContent = err?.message || 'Failed to initialize Stripe form.';
+                errEl.classList.remove('hidden');
+            }
+        }
+    }
+};
+
+export const confirmStripeCardAction = async () => {
+    const state = window.activeBookingStripeState;
+    const bookingId = state?.id || $('guest-id')?.value?.trim();
+    if (!bookingId) return;
+
+    const errEl = $('stripe-pms-error');
+    const confirmBtn = $('stripe-pms-confirm-btn');
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = 'Processing...'; }
+
+    try {
+        if (activeStripeModalMode === 'save') {
+            if (!pmsStripeInstance || !pmsCardElement || !pendingStripeSetup?.clientSecret) {
+                throw new Error('Stripe card form is not ready yet.');
+            }
+            const holderName = $('stripe-pms-holder')?.value.trim() || `${$('first-name')?.value || ''} ${$('last-name')?.value || ''}`.trim() || 'Guest';
+            const { setupIntent, error } = await pmsStripeInstance.confirmCardSetup(pendingStripeSetup.clientSecret, {
+                payment_method: {
+                    card: pmsCardElement,
+                    billing_details: { name: holderName }
+                }
+            });
+            if (error) throw new Error(error.message);
+
+            const completeFn = httpsCallable(functions, 'completeBookingCardSetup');
+            const doneRes = await completeFn({ bookingId, setupIntentId: setupIntent.id });
+            const d = doneRes.data;
+            if (state) {
+                state.stripeCustomerId = d.stripeCustomerId;
+                state.stripePaymentMethodId = d.stripePaymentMethodId;
+                state.stripeCard = d.stripeCard;
+                state.badCC = false;
+            }
+            setBadCcBoxState(false);
+            renderStripeCardPanel(state);
+            if (window.closeModal) window.closeModal('stripe-card-modal');
+            showToast('Card Saved in Stripe', `${String(d.stripeCard?.brand || 'Card').toUpperCase()} •••• ${d.stripeCard?.last4 || ''} ready for holds/charges.`);
+        } else if (activeStripeModalMode === 'capture') {
+            const amt = Number($('stripe-action-amount')?.value);
+            if (!Number.isFinite(amt) || amt <= 0) throw new Error('Enter a valid positive amount.');
+            const resolveFn = httpsCallable(functions, 'resolveBookingHold');
+            const res = await resolveFn({ bookingId, action: 'capture', amount: amt });
+            const d = res.data;
+            if (state) {
+                state.stripeActiveHold = null;
+                state.badCC = false;
+            }
+            if (d?.paymentEntry) {
+                addPaymentRow(d.paymentEntry.date, Number(d.paymentEntry.amt).toFixed(2), d.paymentEntry.method || 'card', true);
+            }
+            setBadCcBoxState(false);
+            renderStripeCardPanel(state);
+            if (window.closeModal) window.closeModal('stripe-card-modal');
+            showToast('Hold Captured', `${formatCurrency(d.amount, getActiveCurrency(), true)} posted to folio.`);
+        } else {
+            const amt = Number($('stripe-action-amount')?.value);
+            const desc = $('stripe-action-desc')?.value?.trim() || '';
+            if (!Number.isFinite(amt) || amt <= 0) throw new Error('Enter a valid positive amount.');
+            const chargeMode = activeStripeModalMode === 'hold' ? 'hold' : 'charge';
+            const chargeFn = httpsCallable(functions, 'chargeOrHoldBookingCard');
+            const res = await chargeFn({ bookingId, amount: amt, mode: chargeMode, description: desc });
+            const d = res.data;
+
+            if (!d?.ok) {
+                if (d?.declined) {
+                    if (state) state.badCC = true;
+                    setBadCcBoxState(true);
+                }
+                throw new Error(d?.msg || 'Stripe transaction did not complete.');
+            }
+
+            setBadCcBoxState(false);
+            if (state) state.badCC = false;
+
+            if (chargeMode === 'hold') {
+                if (state) state.stripeActiveHold = d.stripeActiveHold;
+                renderStripeCardPanel(state);
+                if (window.closeModal) window.closeModal('stripe-card-modal');
+                showToast('Pre-Auth Hold Placed', `${formatCurrency(d.amount, getActiveCurrency(), true)} held on card.`);
+            } else {
+                if (d.paymentEntry) {
+                    addPaymentRow(d.paymentEntry.date, Number(d.paymentEntry.amt).toFixed(2), d.paymentEntry.method || 'card', true);
+                }
+                renderStripeCardPanel(state);
+                if (window.closeModal) window.closeModal('stripe-card-modal');
+                showToast('Card Charged', `${formatCurrency(d.amount, getActiveCurrency(), true)} posted to folio.`);
+            }
+        }
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = err?.message || 'Stripe action failed.';
+            errEl.classList.remove('hidden');
+        }
+    } finally {
+        if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = activeStripeModalMode === 'save' ? 'Save Card' : (activeStripeModalMode === 'hold' ? 'Place Hold' : (activeStripeModalMode === 'capture' ? 'Capture Funds' : 'Charge Now'));
+        }
+    }
+};
+
+export const confirmResolveStripeHold = (action = 'release') => {
+    const state = window.activeBookingStripeState;
+    const bookingId = state?.id || $('guest-id')?.value?.trim();
+    if (!bookingId || !state?.stripeActiveHold?.paymentIntentId) return;
+
+    const holdAmtStr = formatCurrency(state.stripeActiveHold.amount, state.stripeActiveHold.currency || getActiveCurrency(), true);
+    customAlert(
+        'Release Pre-Auth Hold',
+        `Cancel and release the ${holdAmtStr} pre-authorization hold back to the guest's card?`,
+        true,
+        async () => {
+            try {
+                const resolveFn = httpsCallable(functions, 'resolveBookingHold');
+                await resolveFn({ bookingId, action: 'release' });
+                state.stripeActiveHold = null;
+                renderStripeCardPanel(state);
+                showToast('Hold Released', `Released ${holdAmtStr} pre-authorization hold.`);
+            } catch (err) {
+                customAlert('Release Failed', err?.message || 'Unable to release Stripe hold.');
+            }
+        }
+    );
+};
+
+// --------------------------------------------------------------------------
+// 6. GLOBAL WINDOW EXPORTS
 // --------------------------------------------------------------------------
 
 window.toggleBadCC = toggleBadCC;
@@ -469,3 +850,8 @@ window.removeCharge = removeCharge;
 window.renderExtraCharges = renderExtraCharges;
 window.calcExtension = calcExtension;
 window.confirmExtension = confirmExtension;
+window.renderStripeCardPanel = renderStripeCardPanel;
+window.copyCardGuaranteeLink = copyCardGuaranteeLink;
+window.openStripeCardModal = openStripeCardModal;
+window.confirmStripeCardAction = confirmStripeCardAction;
+window.confirmResolveStripeHold = confirmResolveStripeHold;

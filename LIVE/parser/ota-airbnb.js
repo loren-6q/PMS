@@ -3,7 +3,8 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { parseFlexibleDate } from './parser-engine.js';
+import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
+import { getLocalYMD } from '../core/dates.js';
 
 export function parseAirbnb(rawText) {
     if (!rawText) return null;
@@ -20,7 +21,7 @@ export function parseAirbnb(rawText) {
     // 2. Guest Name
     let firstName = '';
     let lastName = 'GUEST';
-    const nameMatch = text.match(/([^\n\r]+)\n\s*Identity verified/i) ||
+    const nameMatch = text.match(/([^\n\r]*\S[^\n\r]*)\s*\n(?:\s*\n)*\s*(?:Identity verified|\d+\s+reviews?)/i) ||
                       text.match(/Reservation confirmed\s*[-–—]\s*([^\n\r]+?)\s+arrives\b/i) ||
                       text.match(/(?:^|\n)\s*(?:guest\s*name|booked\s*by|primary\s*guest)[\s:#]+([^\n\r]+)/i);
     if (nameMatch) {
@@ -31,9 +32,13 @@ export function parseAirbnb(rawText) {
 
     // 3. Country / Location
     let country = '';
-    const idVerLocMatch = text.match(/Identity verified\s*\n\s*([^\n\r]+)/i);
+    const idVerLocMatch = text.match(/(?:Identity verified[^\n\r]*|\b\d+\s+reviews?)\s*\n(?:\s*\n)*\s*([^\n\r]+)/i);
     const locMatch = text.match(/(?:lives\s*in|from|country)[\s:#]+([A-Za-z\s,]+)(?:\n|$)/i);
-    if (idVerLocMatch && idVerLocMatch[1].includes(',') && !/send\s+.+\s+message/i.test(idVerLocMatch[1])) {
+    if (
+        idVerLocMatch &&
+        idVerLocMatch[1].includes(',') &&
+        !/send\s+.+\s+message|automatically translated|^\s*(?:hi|hello)\b/i.test(idVerLocMatch[1])
+    ) {
         country = idVerLocMatch[1].trim().split(',').pop().trim().toUpperCase();
     } else if (locMatch) {
         country = locMatch[1].trim().split(',').pop().trim().toUpperCase();
@@ -49,7 +54,8 @@ export function parseAirbnb(rawText) {
 
     // 5. Booking Date
     let bookDate = '';
-    const bookDateMatch = text.match(/(?:booked|booked\s*on)[\s:#]*([^\n\r]+)/i);
+    const bookDateMatch = text.match(/(?:booked\s*on|booked)[\s:#]+([^\n\r]+)/i) ||
+                          text.match(/\nAirbnb[ \t]*\n\s*([A-Za-z]{3},?\s+[A-Za-z]{3,9}\s+\d{1,2}(?:,?\s+\d{4})?)/i);
     if (bookDateMatch) bookDate = parseFlexibleDate(bookDateMatch[1]);
 
     // 6. Units & Headcount (Pax)
@@ -65,28 +71,37 @@ export function parseAirbnb(rawText) {
         pax = parseInt(paxMatch[1], 10) || 1;
     }
 
-    // 7. Pricing & Payout
+    // 7. Pricing, Service Fee (Commission) & Payout
     let totalPrice = 0;
     let explicitNet = null;
     let commissionAmt = 0;
 
-    const payoutMatch = text.match(/(?:you\s*earn|total\s*payout)[\s:#]*\n?\s*(?:THB|฿|[A-Z]{3}|\$)?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
-                        text.match(/host\s*payout[\s:#]*\n?\s*(?:THB|฿|[A-Z]{3}|\$)\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+    const payoutMatch = text.match(/(?:you\s*earn|total\s*payout)[\s:#]*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i) ||
+                        text.match(/host\s*payout[\s:#]*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
     if (payoutMatch) explicitNet = parseFloat(payoutMatch[1].replace(/,/g, ''));
 
-    const totalMatch = text.match(/total\s*\([A-Z]{3}\)[\s:#]*\n?\s*(?:THB|฿|[A-Z]{3}|\$)?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
-                       text.match(/total\s*price[\s:#]*\n?\s*(?:THB|฿|[A-Z]{3}|\$)?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
-                       text.match(/guest\s*paid[\s:#]*\n?\s*(?:THB|฿|[A-Z]{3}|\$)\s*([0-9,]+(?:\.[0-9]{2})?)(?!\s*x\s*\d)/i);
+    const feeMatch = text.match(/(?:host\s*service\s*fee|airbnb\s*service\s*fee|host\s*fee|commission)(?:\s*\([^)]*\))?[\s:#]*[-–—]?\s*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
+    const parsedHostFee = feeMatch ? (parseFloat(feeMatch[1].replace(/,/g, '')) || 0) : 0;
+
+    const totalMatch = text.match(/total\s*\([A-Z]{3}\)[\s:#]*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i) ||
+                       text.match(/total\s*price[\s:#]*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i) ||
+                       text.match(/guest\s*paid[\s:#]*(?:THB|฿|[A-Z]{3}|[$€£¥₩₫])\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*(?:x\s*\d|%))/i);
     if (totalMatch) totalPrice = parseFloat(totalMatch[1].replace(/,/g, '')) || 0;
 
     if (totalPrice === 0 && explicitNet !== null) {
-        totalPrice = explicitNet;
+        totalPrice = parsedHostFee > 0 ? Number((explicitNet + parsedHostFee).toFixed(2)) : explicitNet;
     }
-    if (explicitNet === null && totalPrice > 0) {
-        commissionAmt = Number((totalPrice * 0.15).toFixed(2));
-        explicitNet = Number((totalPrice - commissionAmt).toFixed(2));
+    if (explicitNet === null && totalPrice > 0 && parsedHostFee > 0) {
+        commissionAmt = Number(parsedHostFee.toFixed(2));
+        explicitNet = Number(Math.max(0, totalPrice - commissionAmt).toFixed(2));
     } else if (totalPrice > 0 && explicitNet !== null) {
-        commissionAmt = Number((totalPrice - explicitNet).toFixed(2));
+        commissionAmt = Number(Math.max(0, totalPrice - explicitNet).toFixed(2));
+        if (commissionAmt === 0 && parsedHostFee > 0) {
+            commissionAmt = Number(parsedHostFee.toFixed(2));
+            totalPrice = Number((explicitNet + commissionAmt).toFixed(2));
+        }
+    } else if (parsedHostFee > 0) {
+        commissionAmt = Number(parsedHostFee.toFixed(2));
     }
 
     // 8. Room / Listing Name
@@ -105,8 +120,23 @@ export function parseAirbnb(rawText) {
         refundability = 'ref';
     }
 
-    // 10. Payments: never auto-generate payment lines
+    // 10. Payments: Airbnb is 100% OTA-prepaid (net payout + withheld commission)
+    const payDate = checkIn || bookDate || getLocalYMD(new Date());
     const payments = [];
+    if (explicitNet !== null && explicitNet > 0) {
+        payments.push({
+            date: payDate,
+            amt: Number(explicitNet.toFixed(2)),
+            method: 'abb-pay'
+        });
+    }
+    if (commissionAmt > 0) {
+        payments.push({
+            date: payDate,
+            amt: Number(commissionAmt.toFixed(2)),
+            method: 'abb-kp'
+        });
+    }
 
     // 11. Contact Details
     let phone = '';
@@ -115,7 +145,7 @@ export function parseAirbnb(rawText) {
 
     // 12. Special Requests / Guest Message
     let specialRequests = '';
-    const msgBlockMatch = text.match(/Identity verified\s*\n(?:[^\n\r]+,\s*[^\n\r]+\n)?\s*([\s\S]*?)\n\s*Send\s+.+?\s+a\s+Message/i);
+    const msgBlockMatch = text.match(/(?:Identity verified[^\n\r]*|\b\d+\s+reviews?)\s*\n(?:\s*\n)*(?:[^\n\r]+,\s*[^\n\r]+\s*\n(?:\s*\n)*)?([\s\S]*?)\n\s*(?:Automatically translated|Messages from guest|Send\s+.+?\s+a\s+Message)/i);
     const reqMatch = text.match(/(?:message\s*from\s*guest|guest\s*message)[\s:#]*\n?([^\n\r]+)/i);
     if (msgBlockMatch && msgBlockMatch[1].trim()) {
         specialRequests = msgBlockMatch[1].trim().replace(/\s+/g, ' ');
@@ -123,31 +153,22 @@ export function parseAirbnb(rawText) {
         specialRequests = reqMatch[1].trim();
     }
 
-    // Duration & Average Daily Rate
-    let nights = 1;
-    if (checkIn && checkOut) {
-        const ms = new Date(checkOut) - new Date(checkIn);
-        nights = Math.max(1, Math.round(ms / 86400000)) || 1;
-    }
-    const avgNightly = totalPrice > 0 ? (totalPrice / nights).toFixed(2) : '0.00';
-
-    // Standard Note Block
-    const noteLines = [
-        `--- ORIGINAL OTA BOOKING ---`,
-        `Source: AIRBNB`,
-        `Book ID: ${bookId}`,
-        `Dates: ${checkIn || '--'} to ${checkOut || '--'} (${nights} Night${nights > 1 ? 's' : ''})`,
-        `Booked: ${bookedType || '--'}`,
-        `Units (Rooms/Beds): ${unitCount}`,
-        `Pax: ${pax}`,
-        `Total: ฿${totalPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `Net Payout: ฿${explicitNet !== null ? explicitNet.toFixed(2) : '--'} (Fee: ฿${commissionAmt.toFixed(2)})`,
-        `Avg Nightly: ฿${parseFloat(avgNightly).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `----------------------------`,
-        `• Policy: ${refundability.toUpperCase()}`
-    ];
-    if (country) noteLines.push(`• Nationality: ${country}`);
-    if (specialRequests) noteLines.push(`• Special Request: ${specialRequests}`);
+    const formattedNote = buildOriginalBookingNote({
+        source: 'AIRBNB',
+        bookId,
+        bookDate,
+        checkIn,
+        checkOut,
+        bookedType,
+        unitCount,
+        pax,
+        totalPrice,
+        netPrice: explicitNet,
+        commission: commissionAmt,
+        policy: refundability,
+        country,
+        guestNotes: specialRequests
+    });
 
     return {
         source: 'airbnb',
@@ -163,7 +184,8 @@ export function parseAirbnb(rawText) {
         bookDate,
         totalPrice,
         netPrice: explicitNet,
-        netVerified: true,
+        netOverride: explicitNet !== null && commissionAmt === 0,
+        netVerified: explicitNet !== null,
         nightlyRates: [],
         isAverageRate: true,
         bookedType,
@@ -173,6 +195,6 @@ export function parseAirbnb(rawText) {
         refundability,
         payments,
         status: 'future',
-        notes: noteLines.join('\n')
+        notes: formattedNote
     };
 }

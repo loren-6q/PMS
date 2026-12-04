@@ -213,37 +213,81 @@ function rankVolCandidates(volList, pmsContext) {
         });
 }
 
-function resolvePropSuffix() {
+function getActivePropId() {
+    return (typeof window.getCurrentPropertyId === 'function' ? window.getCurrentPropertyId() : '') || window.currentPropertyId || '';
+}
+
+function normalizeVolSource(source) {
+    const src = String(source || '').trim().toLowerCase();
+    if (!src) return 'direct';
+    if (src.includes('hostelworld') || src === 'hwl' || src === 'hw') return 'hostelworld';
+    if (src.includes('booking') || src === 'bdc') return 'booking.com';
+    if (src.includes('agoda') || src === 'ago') return 'agoda';
+    return src;
+}
+
+function resolvePropSuffix(bookingProp = '') {
     const cfg = window.currentPropertyConfig || {};
     if (cfg.volCalPropKey) {
         const custom = String(cfg.volCalPropKey).trim().toLowerCase();
         if (custom === 'wet' || custom === 'swims') return custom;
     }
-    const curId = window.currentPropertyId || '';
+    const curId = getActivePropId();
+    const revCode = window.PROP_REVERSE_MAP?.[curId] || '';
     const displayKey = toDisplayPropKey ? toDisplayPropKey(curId) : '';
-    const hint = `${curId} ${cfg.short || ''} ${cfg.name || ''} ${displayKey}`.toLowerCase();
-    if (hint.includes('swims')) return 'swims';
-    if (hint.includes('wet')) return 'wet';
+    const hint = `${bookingProp || ''} ${curId} ${cfg.id || ''} ${cfg.short || ''} ${cfg.shortCode || ''} ${cfg.name || ''} ${revCode} ${displayKey}`.toLowerCase();
+    const tokens = hint.split(/[^a-z0-9]+/).filter(Boolean);
+
+    if (tokens.includes('swims') || hint.includes('swims')) return 'swims';
+    if (tokens.includes('wet')) return 'wet';
+
+    if (curId) {
+        try {
+            const remembered = localStorage.getItem(`volCal_prop_suffix_${curId}`);
+            if (remembered === 'wet' || remembered === 'swims') return remembered;
+        } catch (e) {}
+    }
     return 'wet';
 }
 
-export function resolveVolLedgerKey(source, payments = [], savedKey = '') {
-    if (savedKey && LEDGER_OPTIONS.some(o => o.key === savedKey)) {
-        return savedKey;
+function rememberPropSuffix(ledgerKey) {
+    const curId = getActivePropId();
+    if (!curId || !ledgerKey) return;
+    const match = String(ledgerKey).match(/_(wet|swims)$/);
+    if (!match) return;
+    try {
+        localStorage.setItem(`volCal_prop_suffix_${curId}`, match[1]);
+    } catch (e) {}
+}
+
+export function resolveVolLedgerKey(source, payments = [], savedKey = '', bookingProp = '') {
+    const propSuffix = resolvePropSuffix(bookingProp);
+    const normSrc = normalizeVolSource(source);
+    const validSaved = savedKey && LEDGER_OPTIONS.some(o => o.key === savedKey) ? savedKey : '';
+
+    let channel = '';
+    if (normSrc === 'hostelworld') channel = 'hw';
+    else if (normSrc === 'booking.com') channel = 'bdc';
+    else if (normSrc === 'agoda') channel = 'agoda';
+
+    if (!channel) {
+        const methodsStr = (payments || []).map(p => String(p.method || '').toLowerCase()).join(' ');
+        if (methodsStr.includes('hwl') || methodsStr.includes('hostelworld')) channel = 'hw';
+        else if (methodsStr.includes('bdc') || methodsStr.includes('booking')) channel = 'bdc';
+        else if (methodsStr.includes('ago') || methodsStr.includes('agoda')) channel = 'agoda';
     }
 
-    const propSuffix = resolvePropSuffix();
-    const src = String(source || '').trim().toLowerCase();
+    if (channel === 'agoda') return 'agoda';
 
-    if (src.includes('hostelworld') || src === 'hwl') return `hw_${propSuffix}`;
-    if (src.includes('booking') || src === 'bdc') return `bdc_${propSuffix}`;
-    if (src.includes('agoda') || src === 'ago') return 'agoda';
+    if (channel) {
+        // Preserve a manual property-line override on this booking ONLY if it matches the booking's live OTA channel
+        if (validSaved && validSaved.startsWith(`${channel}_`)) {
+            return validSaved;
+        }
+        return `${channel}_${propSuffix}`;
+    }
 
-    const methodsStr = (payments || []).map(p => String(p.method || '').toLowerCase()).join(' ');
-    if (methodsStr.includes('hwl') || methodsStr.includes('hostelworld')) return `hw_${propSuffix}`;
-    if (methodsStr.includes('bdc') || methodsStr.includes('booking')) return `bdc_${propSuffix}`;
-    if (methodsStr.includes('ago') || methodsStr.includes('agoda')) return 'agoda';
-
+    if (validSaved) return validSaved;
     return `bdc_${propSuffix}`;
 }
 
@@ -263,16 +307,16 @@ function computePmsPaymentState({ source, totalPrice, netPrice, payments = [] })
     const hasRefundPayment = negativePaid > 0;
     const isRefunded = hasRefundPayment && netPaid <= 0.01;
 
-    const src = String(source || '').toLowerCase();
+    const src = normalizeVolSource(source);
     let proposedAmt = positivePaid;
     let amountHint = '';
 
     if (positivePaid > 0) {
         amountHint = 'From PMS payments recorded on folio';
-    } else if (src.includes('hostelworld') && totalPrice > netPrice && netPrice > 0) {
+    } else if (src === 'hostelworld' && totalPrice > netPrice && netPrice > 0) {
         proposedAmt = roundCurrency(totalPrice - netPrice);
         amountHint = 'Estimated Hostelworld deposit (Total - Net)';
-    } else if (src.includes('booking') && totalPrice > 0) {
+    } else if (src === 'booking.com' && totalPrice > 0) {
         proposedAmt = roundCurrency(totalPrice);
         amountHint = 'Booking.com full booking price';
     } else if (totalPrice > 0) {
@@ -304,7 +348,8 @@ function readLiveModalBookingContext() {
     const status = ($('guest-status-hidden')?.value || $('status-cycle-btn')?.dataset?.value || 'future').toLowerCase();
     const checkIn = $('check-in')?.value || '';
     const checkOut = $('check-out')?.value || '';
-    const source = $('booking-source')?.value || 'direct';
+    const existingRec = (window.staff || []).find(s => s.id === id);
+    const source = normalizeVolSource($('booking-source')?.value || existingRec?.source || 'direct');
     const totalPrice = Number($('total-price')?.value) || 0;
     const netPrice = Number($('net-price')?.value) || 0;
 
@@ -314,7 +359,6 @@ function readLiveModalBookingContext() {
         method: r.querySelector('.pay-method')?.value || 'cash'
     }));
 
-    const existingRec = (window.staff || []).find(s => s.id === id);
     const linkedVolCalId = $('guest-modal')?.dataset?.volCalId || existingRec?.volCalId || '';
     const savedLedgerKey = $('guest-modal')?.dataset?.volLedgerKey || existingRec?.volLedgerKey || '';
 
@@ -326,6 +370,7 @@ function readLiveModalBookingContext() {
         checkIn,
         checkOut,
         source,
+        bookingProperty: existingRec?.property || '',
         totalPrice,
         netPrice,
         payments,
@@ -527,7 +572,7 @@ export const syncToVolunteerApp = async () => {
             linkedVolCalId: ctx.volCalId
         });
 
-        const defaultLedgerKey = resolveVolLedgerKey(ctx.source, ctx.payments, ctx.volLedgerKey);
+        const defaultLedgerKey = resolveVolLedgerKey(ctx.source, ctx.payments, ctx.volLedgerKey, ctx.bookingProperty);
         const payState = computePmsPaymentState(ctx);
         const bestMatch = ranked[0];
         const hasConfidentMatch = bestMatch && bestMatch.score >= 75;
@@ -542,7 +587,8 @@ export const syncToVolunteerApp = async () => {
         const summaryEl = $('vol-sync-pms-summary');
         const bannerEl = $('vol-sync-match-banner');
 
-        const propDisplay = (toDisplayPropKey ? toDisplayPropKey(window.currentPropertyId) : '') || window.currentPropertyId || 'PMS';
+        const activePropId = getActivePropId();
+        const propDisplay = (toDisplayPropKey ? toDisplayPropKey(activePropId) : '') || activePropId || 'PMS';
         if (summaryEl) {
             summaryEl.innerHTML = `
                 <div class="flex justify-between items-center">
@@ -594,7 +640,7 @@ export const syncToVolunteerApp = async () => {
 
         if (ledgerEl) ledgerEl.value = defaultLedgerKey;
         if (searchEl) searchEl.value = '';
-        targetEl.value = hasConfidentMatch ? bestMatch.doc.id : (ranked[0]?.doc.id || '');
+        if (targetEl) targetEl.innerHTML = '';
         populateSelect('');
 
         const syncAmtFromSelection = () => {
@@ -649,6 +695,7 @@ export const syncToVolunteerApp = async () => {
                     }
                 });
 
+                rememberPropSuffix(ledgerKey);
                 await persistVolLinkOnPmsBooking(ctx.id, targetId, ledgerKey);
 
                 modal.classList.add('hidden');
@@ -691,7 +738,8 @@ export const syncRefundToVolunteerApp = async (isRefunded = true, bookingArg = n
             status: String(bookingArg.status || '').toLowerCase(),
             checkIn: bookingArg.checkIn || '',
             checkOut: bookingArg.checkOut || '',
-            source: bookingArg.source || 'direct',
+            source: normalizeVolSource(bookingArg.source || 'direct'),
+            bookingProperty: bookingArg.property || '',
             totalPrice: Number(bookingArg.totalPrice) || 0,
             netPrice: Number(bookingArg.netPrice) || 0,
             payments: Array.isArray(bookingArg.payments) ? bookingArg.payments : [],
@@ -732,7 +780,7 @@ export const syncRefundToVolunteerApp = async (isRefunded = true, bookingArg = n
             return false;
         }
 
-        const ledgerKey = resolveVolLedgerKey(ctx.source, ctx.payments, ctx.volLedgerKey);
+        const ledgerKey = resolveVolLedgerKey(ctx.source, ctx.payments, ctx.volLedgerKey, ctx.bookingProperty);
         const existingAmt = Number(targetVol.ledger?.[ledgerKey]?.amt || 0);
         const payState = computePmsPaymentState(ctx);
         const finalAmt = existingAmt > 0 ? existingAmt : payState.proposedAmt;

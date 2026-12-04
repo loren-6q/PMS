@@ -100,7 +100,7 @@ export const renderReservationBar = (s, dShow, todayStr, yStr, searchTerm, tt) =
 
     let bHtml = `<div class="bar-sticky-content gap-0.5">`;
     if (s.linkedId) bHtml += `<div class="w-4 h-4 shrink-0 mr-0.5">${SVGS.link}</div>`;
-    bHtml += `<span class="${s.refundability === 'ref' && parseYMD(s.checkIn) - Date.now() > 7 * 86400000 ? 'italic font-black' : 'font-bold'} truncate text-[11px]" style="letter-spacing:-0.3px;">${s.lastName}</span>`;
+    bHtml += `<span class="${s.refundability === 'ref' && parseYMD(s.checkIn) - Date.now() > 7 * 86400000 ? 'italic font-black' : 'font-bold'} truncate text-[11px]" style="letter-spacing:-0.3px;">${s.lastName || s.firstName || ''}</span>`;
     if (s.pax > 1) bHtml += `<span class="text-[8px] opacity-60 leading-none self-start mt-0.5 ml-0.5">x${s.pax}</span>`;
     if (s.upgrade === 'free') bHtml += `<div class="w-3.5 h-4 shrink-0 ml-0.5">${SVGS.upFree}</div>`;
     else if (s.upgrade === 'paid') bHtml += `<div class="w-3.5 h-4 shrink-0 ml-0.5">${SVGS.upPaid}</div>`;

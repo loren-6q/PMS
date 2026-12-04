@@ -55,11 +55,11 @@
                 </button>
 
                 <!-- Save & Sync -->
-                <button type="button" id="btn-save-sync" onclick="window.saveAndSync(this, 'delta');" data-tip="cm.saveSync" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-black text-xs uppercase shadow-xs flex items-center gap-1.5 cursor-pointer">
+                <button type="button" id="btn-save-sync" onclick="window.cmSaveAndSync(this, 'delta');" data-tip="cm.saveSync" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-black text-xs uppercase shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-75 disabled:cursor-wait">
                     <i data-lucide="zap" size="13"></i> SAVE & SYNC
                 </button>
                 
-                <button type="button" onclick="window.saveAndSync(this, 'full')" data-tip="cm.fullSync" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-black text-xs uppercase shadow-xs flex items-center gap-1 cursor-pointer">
+                <button type="button" onclick="window.cmSaveAndSync(this, 'full')" data-tip="cm.fullSync" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-black text-xs uppercase shadow-xs flex items-center gap-1 cursor-pointer disabled:opacity-75 disabled:cursor-wait">
                     <i data-lucide="cloud-upload" size="13"></i> FULL SYNC
                 </button>
             </div>
@@ -358,7 +358,7 @@
                                 <span id="promo-shift-desc" class="font-bold text-amber-800 ml-1"></span>
                             </div>
                         </div>
-                        <button type="button" onclick="window.saveAndSync(this, 'delta')" class="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded font-black text-xs uppercase shadow-xs cursor-pointer flex items-center gap-1">
+                        <button type="button" onclick="window.cmSaveAndSync(this, 'delta')" class="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded font-black text-xs uppercase shadow-xs cursor-pointer flex items-center gap-1 disabled:opacity-75 disabled:cursor-wait">
                             <i data-lucide="zap" size="12"></i> Sync Promo Shifts Now
                         </button>
                     </div>

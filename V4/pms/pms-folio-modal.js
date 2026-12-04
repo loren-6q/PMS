@@ -349,6 +349,19 @@ export const adjustPax = delta => {
 // 4. ROOM AVAILABILITY & BED SELECTION CONTROLLER
 // --------------------------------------------------------------------------
 
+export const isRoomOccupied = (roomId, occSet) => {
+    if (!roomId || !occSet || occSet.size === 0) return false;
+    const upper = String(roomId).trim().toUpperCase();
+    if (occSet.has(upper)) return true;
+    const norm = upper.replace(/[№#\-_:\s]/g, '');
+    for (const occRoom of occSet) {
+        if (window.matchesRoom ? window.matchesRoom(occRoom, roomId) : String(occRoom).trim().toUpperCase().replace(/[№#\-_:\s]/g, '') === norm) {
+            return true;
+        }
+    }
+    return false;
+};
+
 export const getOccupiedRooms = (checkInStr, checkOutStr, excludeBookingId = null) => {
     const occ = new Set();
     const sU = parseYMD(checkInStr), eU = parseYMD(checkOutStr);
@@ -360,12 +373,15 @@ export const getOccupiedRooms = (checkInStr, checkOutStr, excludeBookingId = nul
         if (toCanonicalPropId(s.property) !== curProp) return;
 
         const rList = getRooms(s);
-        const isUnassigned = rList.length === 0 || rList[0] === "";
-        if (!isOccupyingBooking(s.status, isUnassigned)) return;
+        const hasAssignedRoom = rList.some(Boolean);
+        if (!isOccupyingBooking(s.status, hasAssignedRoom)) return;
 
         if (sU < parseYMD(s.checkOut) && parseYMD(s.checkIn) < eU) {
             rList.forEach(r => {
-                if (r) occ.add(String(r).trim().toUpperCase());
+                if (!r) return;
+                occ.add(String(r).trim().toUpperCase());
+                const uiR = window.dbToUiRoom ? window.dbToUiRoom(r) : r;
+                if (uiR) occ.add(String(uiR).trim().toUpperCase());
             });
         }
     });
@@ -392,7 +408,7 @@ export const updateAvailableRooms = () => {
             const normVal = String(opt.value).trim().toUpperCase();
             const baseLabel = opt.text.replace(/\s*\((OCCUPIED|SELECTED)\)/g, '');
 
-            if (occ.has(normVal)) {
+            if (isRoomOccupied(opt.value, occ)) {
                 opt.disabled = true;
                 opt.text = `${baseLabel} (OCCUPIED)`;
             } else if (selectedElsewhere.has(normVal)) {
@@ -457,21 +473,29 @@ export function addRoomSelect(val = "", isManualAdd = false) {
     });
 
     if (val) {
-        const valUpper = String(val).trim().toUpperCase();
-        const valClean = valUpper.replace(/[№#\-_:\s]/g, '');
-        const existingOpt = Array.from(sel.options).find(o => {
-            if (!o.value) return false;
-            const optUpper = String(o.value).trim().toUpperCase();
-            return optUpper === valUpper || optUpper.replace(/[№#\-_:\s]/g, '') === valClean;
-        });
-        if (existingOpt) {
-            sel.value = existingOpt.value;
+        const cI = $('check-in')?.value, cO = $('check-out')?.value, cId = $('guest-id')?.value;
+        const curStat = $('guest-status-hidden')?.value || 'future';
+        const isNewUnsaved = !cId;
+        const blockedForNew = isNewUnsaved && cI && cO && isOccupyingBooking(curStat, true) && isRoomOccupied(val, getOccupiedRooms(cI, cO, null));
+        if (blockedForNew) {
+            sel.value = "";
         } else {
-            const legacyOpt = document.createElement('option');
-            legacyOpt.value = val;
-            legacyOpt.innerText = `⚠️ ${val} (Historical / Preserved)`;
-            sel.appendChild(legacyOpt);
-            sel.value = val;
+            const valUpper = String(val).trim().toUpperCase();
+            const valClean = valUpper.replace(/[№#\-_:\s]/g, '');
+            const existingOpt = Array.from(sel.options).find(o => {
+                if (!o.value) return false;
+                const optUpper = String(o.value).trim().toUpperCase();
+                return optUpper === valUpper || optUpper.replace(/[№#\-_:\s]/g, '') === valClean;
+            });
+            if (existingOpt) {
+                sel.value = existingOpt.value;
+            } else {
+                const legacyOpt = document.createElement('option');
+                legacyOpt.value = val;
+                legacyOpt.innerText = `⚠️ ${val} (Historical / Preserved)`;
+                sel.appendChild(legacyOpt);
+                sel.value = val;
+            }
         }
     } else {
         sel.value = "";
@@ -592,6 +616,23 @@ export const openGuestModal = (s = {}) => {
 
     window.activeExtraCharges = Array.isArray(s.extraCharges) ? [...s.extraCharges] : [];
     if (window.renderExtraCharges) window.renderExtraCharges();
+
+    window.activeBookingStripeState = isN ? null : {
+        id: s.id,
+        bookId: s.bookId || '',
+        property: s.property || getPropId(),
+        firstName: s.firstName || '',
+        lastName: s.lastName || '',
+        email: s.email || '',
+        stripeCustomerId: s.stripeCustomerId || '',
+        stripePaymentMethodId: s.stripePaymentMethodId || '',
+        stripeCard: s.stripeCard || null,
+        stripeActiveHold: s.stripeActiveHold || null,
+        otaCardMeta: s.otaCardMeta || null,
+        stripeGuaranteeToken: s.stripeGuaranteeToken || '',
+        badCC: Boolean(s.badCC)
+    };
+    if (window.renderStripeCardPanel) window.renderStripeCardPanel(window.activeBookingStripeState);
 
     setMulti('email-confirm-btn', s.emailConfirm ? 1 : 0, ['CONFIRM: --', 'CONFIRM: SENT'], ['text-slate-400', 'bg-blue-100 text-blue-700 border-blue-400']);
     setMulti('email-prepost-btn', !s.emailPrePost ? 0 : (s.emailPrePost === 'sent' ? 1 : 2), ['PRE/POST: --', 'PRE/POST: SENT', 'PRE/POST: CONF'], ['text-slate-400', 'bg-red-100 text-red-700 border-red-400', 'bg-green-100 text-green-700 border-green-400']);
@@ -719,6 +760,7 @@ window.handleCheckInPicker = handleCheckInPicker;
 window.handleCheckOutPicker = handleCheckOutPicker;
 window.adjustPax = adjustPax;
 window.getOccupiedRooms = getOccupiedRooms;
+window.isRoomOccupied = isRoomOccupied;
 window.updateAvailableRooms = updateAvailableRooms;
 window.addRoomSelect = addRoomSelect;
 window.setMulti = setMulti;

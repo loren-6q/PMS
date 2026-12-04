@@ -138,9 +138,23 @@ export const applyDbPreset = val => {
 
     const startEl = $('db-filter-start');
     const endEl = $('db-filter-end');
+    const presetEl = $('db-filter-preset');
+    if (presetEl && presetEl.value !== val) presetEl.value = val || 'all';
     if (startEl) startEl.value = s;
     if (endEl) endEl.value = e;
     renderDatabase();
+};
+
+export const handleDbNameSearch = val => {
+    const raw = val || '';
+    const navInput = $('guest-search');
+    if (navInput && navInput.value !== raw) navInput.value = raw;
+    if (typeof window.handleSearch === 'function') {
+        window.handleSearch(raw);
+    } else {
+        window.searchTerm = raw.trim().toUpperCase();
+        renderDatabase();
+    }
 };
 
 export const formatDbDate = (dIn, dOut) => {
@@ -179,8 +193,8 @@ export const getFilteredBookings = (v = 'db', sKey = dbSortKey, sAsc = dbSortAsc
 
         const fN = ((s.firstName || '') + ' ' + (s.lastName || '')).toUpperCase();
         const bId = (s.bookId || '').toUpperCase();
-        if (searchTerm && !fN.includes(searchTerm) && !bId.includes(searchTerm)) return false;
-        if (nF && !fN.includes(nF) && !bId.includes(nF)) return false;
+        const activeQuery = nF || searchTerm;
+        if (activeQuery && !fN.includes(activeQuery) && !bId.includes(activeQuery)) return false;
         if (sF.length > 0 && !sF.includes(String(s.source || 'direct').toLowerCase())) return false;
         if (dS && s.checkOut <= dS) return false;
         if (dE && s.checkIn >= dE) return false;
@@ -317,6 +331,7 @@ window.toggleMultiSelect = toggleMultiSelect;
 window.updateMultiLabel = updateMultiLabel;
 window.getMultiValues = getMultiValues;
 window.applyDbPreset = applyDbPreset;
+window.handleDbNameSearch = handleDbNameSearch;
 window.formatDbDate = formatDbDate;
 window.getFilteredBookings = getFilteredBookings;
 window.renderDatabase = renderDatabase;

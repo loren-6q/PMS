@@ -4,6 +4,7 @@
 // ==========================================================================
 
 import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
+import { getLocalYMD } from '../core/dates.js';
 
 const HW_MONTHS = {
     jan: '01', january: '01',
@@ -43,11 +44,21 @@ function addDaysYMD(ymd, days) {
 }
 
 function parseMoneyAfterLabel(lines, labelRegex, lookahead = 3) {
+    const moneyRe = /^[-–—]?\s*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|HKD|MYR|INR|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)$/i;
+    const inlineMoneyRe = /[-–—]?\s*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|HKD|MYR|INR|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i;
     const idx = lines.findIndex(l => labelRegex.test(l));
     if (idx === -1) return 0;
+
+    const matchLabel = lines[idx].match(labelRegex);
+    const tail = matchLabel ? lines[idx].slice(matchLabel[0].length).replace(/^[\s:#\-–—]+/, '').trim() : '';
+    if (tail) {
+        const im = tail.match(inlineMoneyRe);
+        if (im && im[1]) return parseFloat(im[1].replace(/,/g, '')) || 0;
+    }
+
     for (let i = idx + 1; i <= Math.min(lines.length - 1, idx + lookahead); i++) {
-        const m = lines[i].match(/^(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{1,2})?)$/i);
-        if (m) return parseFloat(m[1].replace(/,/g, '')) || 0;
+        const m = lines[i].match(moneyRe);
+        if (m && m[1]) return parseFloat(m[1].replace(/,/g, '')) || 0;
     }
     return 0;
 }
@@ -93,10 +104,10 @@ export function parseHostelworld(rawText) {
             country = nextLine.trim();
         }
     } else {
-        const nameMatch = text.match(/(?:lead\s*guest|guest\s*name|name)[\s:#]*([A-Za-z\s\.\-\'\`]+)(?:\n|$)/i) ||
-                          text.match(/booked\s*by[\s:#]*([A-Za-z\s\.\-\'\`]+)(?:\n|$)/i);
+        const nameMatch = text.match(/(?:^|\n)\s*(?:lead\s*guest|guest\s*name|name)[ \t]*[:#]?[ \t]*\n?[ \t]*([^\n\r]+)/i) ||
+                          text.match(/(?:^|\n)\s*booked\s*by[ \t]*[:#]?[ \t]*\n?[ \t]*([^\n\r]+)/i);
         if (nameMatch) {
-            const parts = nameMatch[1].trim().replace(/\s+/g, ' ').split(' ');
+            const parts = nameMatch[1].normalize('NFC').trim().replace(/\s+/g, ' ').split(' ');
             firstName = parts[0] || '';
             lastName = parts.slice(1).join(' ') || 'GUEST';
         }
@@ -257,39 +268,52 @@ export function parseHostelworld(rawText) {
         else if (/\bfree\s*cancellation|flexible\b/i.test(text)) refundability = 'ref';
     }
 
-    // 8. Pricing & Deposit Reconciliation
-    let totalPrice = parseMoneyAfterLabel(lines, /^subtotal$/i, 2) ||
-                     parseMoneyAfterLabel(lines, /^booking\s*price$/i, 3);
+    // 8. Pricing & Deposit Reconciliation (strictly from pasted lines)
+    let totalPrice = parseMoneyAfterLabel(lines, /^subtotal\b/i, 2) ||
+                     parseMoneyAfterLabel(lines, /^booking\s*price\b/i, 3) ||
+                     parseMoneyAfterLabel(lines, /^total\s*(?:price|booking\s*value|amount|cost)\b/i, 2);
     if (!totalPrice) {
-        const totalMatch = text.match(/(?:total\s*price|total\s*amount|booking\s*value)[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+        const totalMatch = text.match(/(?:total\s*(?:price|amount|booking\s*value|cost)|booking\s*value|subtotal)(?:\s*\([^)]*\))?[\s:#]*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|[A-Z]{3}|[$€£¥])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
         if (totalMatch) totalPrice = parseFloat(totalMatch[1].replace(/,/g, '')) || 0;
     }
 
-    let depositPaid = parseMoneyAfterLabel(lines, /^hostelworld\s*deposit$/i, 2) ||
-                      parseMoneyAfterLabel(lines, /^paid\s*online$/i, 3);
+    let depositPaid = parseMoneyAfterLabel(lines, /^hostelworld\s*(?:deposit|commission)\b/i, 2) ||
+                      parseMoneyAfterLabel(lines, /^paid\s*online\b/i, 3) ||
+                      parseMoneyAfterLabel(lines, /^deposit(?:\s*(?:paid|amount))?\b/i, 2);
     if (!depositPaid) {
-        const depositMatch = text.match(/(?:deposit\s*paid|deposit\s*amount)[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+        const depositMatch = text.match(/(?:hostelworld\s*(?:deposit|commission)|deposit\s*(?:paid|amount)|paid\s*online|online\s*deposit)(?:\s*\([^)]*\))?[\s:#]*[-–—]?\s*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|[A-Z]{3}|[$€£¥])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
         if (depositMatch) depositPaid = parseFloat(depositMatch[1].replace(/,/g, '')) || 0;
     }
 
-    let balanceDue = parseMoneyAfterLabel(lines, /^to\s*be\s*paid\s*now$/i, 3) ||
-                     parseMoneyAfterLabel(lines, /^can\s*be\s*charged\s*now$/i, 2);
+    let balanceDue = parseMoneyAfterLabel(lines, /^to\s*be\s*paid\s*(?:now|on\s*arrival)\b/i, 3) ||
+                     parseMoneyAfterLabel(lines, /^can\s*be\s*charged\s*now\b/i, 2) ||
+                     parseMoneyAfterLabel(lines, /^(?:amount\s*due\s*on\s*arrival|balance\s*(?:due|payable)|due\s*on\s*arrival|payable\s*at\s*property|remaining\s*balance)\b/i, 2);
     if (!balanceDue) {
-        const dueMatch = text.match(/(?:amount\s*due\s*on\s*arrival|balance\s*due|due\s*on\s*arrival)[\s:#]*(?:THB|฿|[A-Z]{3})?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+        const dueMatch = text.match(/(?:amount\s*due\s*on\s*arrival|balance\s*(?:due|payable)|due\s*on\s*arrival|payable\s*at\s*property|remaining\s*balance|to\s*be\s*paid\s*(?:now|on\s*arrival))(?:\s*\([^)]*\))?[\s:#]*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|[A-Z]{3}|[$€£¥])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
         if (dueMatch) balanceDue = parseFloat(dueMatch[1].replace(/,/g, '')) || 0;
     }
 
     if (totalPrice === 0 && (depositPaid > 0 || balanceDue > 0)) {
         totalPrice = Number((depositPaid + balanceDue).toFixed(2));
     }
-    if (depositPaid === 0 && totalPrice > 0 && balanceDue > 0) {
+    if (depositPaid === 0 && totalPrice > 0 && balanceDue > 0 && totalPrice >= balanceDue) {
         depositPaid = Number((totalPrice - balanceDue).toFixed(2));
     }
 
-    const explicitNet = balanceDue > 0 ? balanceDue : Number((totalPrice - depositPaid).toFixed(2));
+    const explicitNet = balanceDue > 0
+        ? Number(balanceDue.toFixed(2))
+        : (depositPaid > 0 && totalPrice > 0 ? Number(Math.max(0, totalPrice - depositPaid).toFixed(2)) : null);
 
-    // 9. Payments: never auto-generate payment lines
+    // 9. Payments: record ONLY the explicit Hostelworld deposit paid online (hwl-kp); balance due is paid on arrival
+    const payDate = checkIn || bookDate || getLocalYMD(new Date());
     const payments = [];
+    if (depositPaid > 0) {
+        payments.push({
+            date: payDate,
+            amt: Number(depositPaid.toFixed(2)),
+            method: 'hwl-kp'
+        });
+    }
 
     // 10. Special Requests
     let specialRequests = '';
@@ -315,6 +339,8 @@ export function parseHostelworld(rawText) {
         guestNotes: specialRequests
     });
 
+    const hasKpPayment = payments.some(p => p.method.endsWith('-kp'));
+
     return {
         source: 'hostelworld',
         ota: 'HWL',
@@ -329,7 +355,8 @@ export function parseHostelworld(rawText) {
         bookDate,
         totalPrice,
         netPrice: explicitNet,
-        netVerified: true,
+        netOverride: explicitNet !== null && !hasKpPayment,
+        netVerified: explicitNet !== null,
         nightlyRates: [],
         isAverageRate: true,
         bookedType,

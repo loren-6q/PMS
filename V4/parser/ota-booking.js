@@ -4,6 +4,7 @@
 // ==========================================================================
 
 import { parseFlexibleDate, buildOriginalBookingNote } from './parser-engine.js';
+import { getLocalYMD } from '../core/dates.js';
 
 // --- ISO-2 Country Code Dictionary (TM30 Standard) ---
 const COUNTRY_ISO_MAP = {
@@ -89,12 +90,40 @@ export function parseBookingCom(rawText) {
     // Detect Agoda bookings routed through Booking.com affiliate network
     const isAgodaAffiliate = /\bagoda\b/i.test(rawText);
 
+    const parseMoneyToken = (str) => {
+        if (!str) return 0;
+        const m = String(str).match(/[-–—]?\s*(?:THB|฿|USD|EUR|GBP|AUD|SGD|CAD|JPY|HKD|MYR|INR|[A-Z]{3}|[$€£¥₩₫])?\s*([0-9,]+(?:\.[0-9]{1,2})?)(?!\s*%)/i);
+        return m ? (parseFloat(m[1].replace(/,/g, '')) || 0) : 0;
+    };
+
+    const extractLabelAmount = (idx, labelRe) => {
+        const curLine = lines[idx];
+        const lm = curLine.match(labelRe);
+        if (!lm) return 0;
+        const afterLabel = curLine.slice(lm[0].length).replace(/^[\s:#\-–—]+/, '').trim();
+        if (afterLabel) {
+            const inlineVal = parseMoneyToken(afterLabel);
+            if (inlineVal > 0) return inlineVal;
+        }
+        for (let k = idx + 1; k <= Math.min(lines.length - 1, idx + 2); k++) {
+            const cand = lines[k];
+            if (/^(?:Check-in|Check-out|Guest\s*name|Total|Commission|Booking\s*number|Received|Cancellation|Special\s*requests)/i.test(cand)) break;
+            if (/\d/.test(cand) && !/%$/.test(cand.trim())) {
+                const v = parseMoneyToken(cand);
+                if (v > 0) return v;
+            }
+        }
+        return 0;
+    };
+
     let checkIn = '';
     let checkOut = '';
     let pax = 1;
     let unitCount = 1;
     let totalPrice = 0;
-    let commissionAmt = 0;
+    let combinedCommissionAmt = 0;
+    let baseCommissionAmt = 0;
+    let paymentChargeAmt = 0;
     let explicitNet = null;
     let bookId = '';
     let bookDate = '';
@@ -119,7 +148,7 @@ export function parseBookingCom(rawText) {
         }
 
         if (/^Check-out$/i.test(line) && i + 1 < lines.length) {
-            checkOut = parseFlexibleDate(lines[i + 1]);
+            checkOut = parseFlexibleDate(lines[i + 1], checkIn || null);
         }
 
         if (/^(?:Total\s*)?guests:?$/i.test(line) && i + 1 < lines.length) {
@@ -140,18 +169,21 @@ export function parseBookingCom(rawText) {
             }
         }
 
-        if (/^Total(?:\s*price)?:?$/i.test(line) && i + 1 < lines.length) {
-            const m = lines[i + 1].match(/([0-9,]+(?:\.[0-9]{2})?)/);
-            if (m) totalPrice = parseFloat(m[1].replace(/,/g, '')) || 0;
+        if (/^(?:Total(?:\s*price|\s*room\s*price|\s*charges)?|Booking\s*total)\b/i.test(line) && !/Total\s*(?:guests|units|nights)/i.test(line)) {
+            const v = extractLabelAmount(i, /^(?:Total(?:\s*price|\s*room\s*price|\s*charges)?|Booking\s*total)/i);
+            if (v > 0) totalPrice = v;
         }
 
-        if (/^Guest\s*name:?$/i.test(line) && i + 1 < lines.length) {
-            const nameLine = lines[i + 1];
-            const parts = nameLine.split(' ').map(p => p.trim()).filter(Boolean);
+        const inlineGuestNameMatch = line.match(/^Guest\s*name:\s*(.+)$/i);
+        const isNextLineGuestName = /^Guest\s*name:?$/i.test(line) && i + 1 < lines.length;
+        if (inlineGuestNameMatch || isNextLineGuestName) {
+            const nameLine = (inlineGuestNameMatch ? inlineGuestNameMatch[1] : lines[i + 1]).normalize('NFC').trim();
+            const parts = nameLine.split(/\s+/).map(p => p.trim()).filter(Boolean);
             firstName = parts[0] || '';
             lastName = parts.slice(1).join(' ') || 'GUEST';
 
-            for (let j = i + 2; j < Math.min(i + 6, lines.length); j++) {
+            const subStart = inlineGuestNameMatch ? i + 1 : i + 2;
+            for (let j = subStart; j < Math.min(subStart + 4, lines.length); j++) {
                 const sub = lines[j];
                 if (!country && /^[a-zA-Z]{2}$/.test(sub)) {
                     const iso = sub.toUpperCase();
@@ -183,12 +215,31 @@ export function parseBookingCom(rawText) {
             bookDate = parseFlexibleDate(lines[i + 1]);
         }
 
-        if (/^Commission\s*and\s*charges:?$/i.test(line) && i + 1 < lines.length) {
-            const m = lines[i + 1].match(/([0-9,]+(?:\.[0-9]{2})?)/);
-            if (m) commissionAmt = parseFloat(m[1].replace(/,/g, '')) || 0;
+        if (/^Commission\s*and\s*charges\b/i.test(line)) {
+            const v = extractLabelAmount(i, /^Commission\s*and\s*charges\b/i);
+            if (v > 0) combinedCommissionAmt = v;
+        } else if (/^Commission(?:\s*amount|\s*\([^)]*\))?(?:\s*:)?(?:\s|$)/i.test(line) && !/Commissionable/i.test(line)) {
+            const v = extractLabelAmount(i, /^Commission(?:\s*amount|\s*\([^)]*\))?/i);
+            if (v > 0) baseCommissionAmt = v;
         }
 
-        if (/Payments\s+by\s+Booking\.com/i.test(line) || /Booking\.com\s+will\s+collect/i.test(line) || /^Payment\s*Collect:\s*OTA$/i.test(line)) {
+        if (/^Payment\s*(?:charge|fee)(?:\s*\([^)]*\))?(?:\s*:)?(?:\s|$)/i.test(line)) {
+            const v = extractLabelAmount(i, /^Payment\s*(?:charge|fee)(?:\s*\([^)]*\))?/i);
+            if (v > 0) paymentChargeAmt = v;
+        }
+
+        if (/^(?:Total\s*payout|Net\s*payout|Net\s*amount|Net\s*to\s*property|You\s*(?:will\s*)?receive|Payout)\b/i.test(line)) {
+            const v = extractLabelAmount(i, /^(?:Total\s*payout|Net\s*payout|Net\s*amount|Net\s*to\s*property|You\s*(?:will\s*)?receive|Payout)/i);
+            if (v > 0) explicitNet = v;
+        }
+
+        if (
+            /Payments\s+by\s+Booking\.com/i.test(line) ||
+            /Booking\.com\s+will\s+collect/i.test(line) ||
+            /^Payment\s*Collect:\s*OTA$/i.test(line) ||
+            /Paid\s+(?:by|via)\s+Virtual\s+Credit\s+Card/i.test(line) ||
+            /The\s+guest\s+has\s+already\s+paid/i.test(line)
+        ) {
             isPrepaid = true;
         }
         if (i + 1 < lines.length && /^Cancellation$/i.test(lines[i + 1])) {
@@ -246,19 +297,40 @@ export function parseBookingCom(rawText) {
     const uniqueBookedTypes = Array.from(new Set(bookedTypes.filter(Boolean)));
     const bookedType = uniqueBookedTypes.join(' + ');
 
-    // Financial Reconciliation
-    if (totalPrice > 0) {
-        if (commissionAmt > 0) {
-            explicitNet = Number((totalPrice - commissionAmt).toFixed(2));
-        } else {
-            const defaultRate = parseFloat(window.currentPropertyConfig?.commissions?.['booking.com'] || 18);
-            commissionAmt = Number((totalPrice * (defaultRate / 100)).toFixed(2));
-            explicitNet = Number((totalPrice - commissionAmt).toFixed(2));
-        }
+    // Financial Reconciliation (strictly from pasted lines — zero invented % guesses)
+    let commissionAmt = combinedCommissionAmt > 0
+        ? combinedCommissionAmt
+        : Number((baseCommissionAmt + paymentChargeAmt).toFixed(2));
+
+    if (explicitNet === null && totalPrice > 0 && commissionAmt > 0) {
+        explicitNet = Number(Math.max(0, totalPrice - commissionAmt).toFixed(2));
+    } else if (explicitNet !== null && commissionAmt === 0 && totalPrice > explicitNet) {
+        commissionAmt = Number((totalPrice - explicitNet).toFixed(2));
+    } else if (totalPrice === 0 && explicitNet !== null) {
+        totalPrice = Number((explicitNet + commissionAmt).toFixed(2));
     }
 
-    // Payments: never auto-generate payment lines
+    // Payments: emit ONLY when Booking.com explicitly collected payment online (OTA Collect)
+    const payDate = checkIn || bookDate || getLocalYMD(new Date());
+    const payPrefix = isAgodaAffiliate ? 'ago' : 'bdc';
     const payments = [];
+    if (isPrepaid && totalPrice > 0) {
+        const netPaid = explicitNet !== null ? explicitNet : totalPrice;
+        if (netPaid > 0) {
+            payments.push({
+                date: payDate,
+                amt: Number(netPaid.toFixed(2)),
+                method: `${payPrefix}-pay`
+            });
+        }
+        if (commissionAmt > 0) {
+            payments.push({
+                date: payDate,
+                amt: Number(commissionAmt.toFixed(2)),
+                method: `${payPrefix}-kp`
+            });
+        }
+    }
 
     const formattedNote = buildOriginalBookingNote({
         source: isAgodaAffiliate ? 'AGODA (via Booking.com)' : 'BOOKING.COM',
@@ -277,6 +349,8 @@ export function parseBookingCom(rawText) {
         guestNotes: specialRequests
     });
 
+    const hasKpPayment = payments.some(p => p.method.endsWith('-kp'));
+
     return {
         source: isAgodaAffiliate ? 'agoda' : 'booking.com',
         ota: isAgodaAffiliate ? 'AGO' : 'BDC',
@@ -291,6 +365,7 @@ export function parseBookingCom(rawText) {
         bookDate,
         totalPrice,
         netPrice: explicitNet,
+        netOverride: explicitNet !== null && !hasKpPayment,
         netVerified: explicitNet !== null,
         nightlyRates: [],
         isAverageRate: true,

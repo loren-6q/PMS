@@ -92,8 +92,43 @@ export function executeCustomDialogConfirm() {
     }
 }
 
+export function showToast(title, message = '', type = 'success') {
+    let container = document.getElementById('ww-toast-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'ww-toast-container';
+        container.className = 'fixed bottom-4 right-4 z-[99999] flex flex-col gap-2 max-w-xs w-full pointer-events-none';
+        document.body.appendChild(container);
+    }
+    const isErr = type === 'error';
+    const toast = document.createElement('div');
+    toast.className = `pointer-events-auto rounded-lg shadow-lg border px-3 py-2 text-xs transition-opacity duration-200 ${
+        isErr
+            ? 'bg-rose-900 text-white border-rose-700'
+            : 'bg-slate-900 text-white border-slate-700'
+    }`;
+    const titleEl = document.createElement('div');
+    titleEl.className = `font-black uppercase text-[10px] tracking-wider ${isErr ? 'text-rose-200' : 'text-emerald-300'}`;
+    titleEl.textContent = title || 'Notice';
+    toast.appendChild(titleEl);
+    if (message) {
+        const msgEl = document.createElement('div');
+        msgEl.className = 'font-bold text-[11px] text-slate-100 mt-0.5 leading-snug whitespace-pre-line';
+        msgEl.textContent = message;
+        toast.appendChild(msgEl);
+    }
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 220);
+    }, 3500);
+}
+
 if (typeof window !== 'undefined') {
     window.customAlert = customAlert;
     window.closeCustomDialog = closeCustomDialog;
     window.executeCustomDialogConfirm = executeCustomDialogConfirm;
+    if (typeof window.showToast !== 'function') {
+        window.showToast = showToast;
+    }
 }

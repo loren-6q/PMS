@@ -121,9 +121,12 @@ export async function loadPropertyData(propId) {
             setVal('prop-email', data.email);
             setVal('prop-phone', data.phone);
             setVal('prop-admin-password', data.adminPassword);
+            setVal('prop-tm30-user', data.tm30User || data.tm30?.username || data.tm30?.user);
+            setVal('prop-tm30-pass', data.tm30Pass || data.tm30?.password || data.tm30?.pass);
             setVal('prop-logo-url', data.logoUrl);
             setVal('prop-banner-url', data.bannerUrl);
             setVal('prop-icon-url', data.iconUrl);
+            setVal('prop-stripe-pk', data.stripePublishableKey);
 
             updateLogoPreview('primary', data.logoUrl);
             updateLogoPreview('banner', data.bannerUrl);
@@ -201,9 +204,12 @@ export async function savePropertyToDatabase(notify = true) {
             email: document.getElementById('prop-email')?.value || '',
             phone: document.getElementById('prop-phone')?.value || '',
             adminPassword: document.getElementById('prop-admin-password')?.value.trim() || '',
+            tm30User: document.getElementById('prop-tm30-user')?.value.trim() || '',
+            tm30Pass: document.getElementById('prop-tm30-pass')?.value.trim() || '',
             logoUrl: document.getElementById('prop-logo-url')?.value || '',
             bannerUrl: document.getElementById('prop-banner-url')?.value || '',
             iconUrl: document.getElementById('prop-icon-url')?.value || '',
+            stripePublishableKey: document.getElementById('prop-stripe-pk')?.value.trim() || '',
             payments: normalizePaymentMethods(window.paymentMethods || []),
             addons: window.addonsList || [],
             roomDefinitions: window.roomDefinitions || [],

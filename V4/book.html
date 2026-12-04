@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reservation Card Guarantee</title>
+    <link rel="apple-touch-icon" href="../gfx/WWicon.png">
+    <link rel="icon" type="image/png" href="../gfx/WWicon.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://js.stripe.com/v3/"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen flex flex-col">
+
+    <header class="bg-slate-900 text-white border-b border-slate-800 px-4 py-3">
+        <div class="max-w-2xl mx-auto flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <img id="prop-logo" src="../gfx/WWicon.png" alt="Property Logo" class="h-8 w-8 rounded object-contain bg-white p-0.5 shrink-0">
+                <div class="min-w-0">
+                    <div id="prop-name" class="text-sm font-black uppercase tracking-wider truncate">Reservation Guarantee</div>
+                    <div class="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">
+                        <i data-lucide="shield-check" size="11" class="text-emerald-400"></i> Secured by Stripe
+                    </div>
+                </div>
+            </div>
+            <span id="ref-badge" class="hidden px-2 py-1 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-bold text-slate-200"></span>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-2xl w-full mx-auto p-4 flex flex-col justify-center">
+        <div id="state-loading" class="bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center">
+            <div class="spinner mx-auto"></div>
+            <p class="mt-4 text-xs font-black uppercase tracking-widest text-slate-500">Verifying Reservation Link...</p>
+        </div>
+
+        <div id="state-error" class="hidden bg-white rounded-xl border border-rose-200 shadow-sm p-6 text-center space-y-3">
+            <div class="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                <i data-lucide="alert-triangle" size="20"></i>
+            </div>
+            <h1 class="text-base font-black uppercase text-slate-900">Link Unavailable</h1>
+            <p id="error-msg" class="text-xs font-semibold text-slate-600 leading-relaxed"></p>
+        </div>
+
+        <div id="state-ready" class="hidden space-y-4">
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between">
+                    <span class="text-[10px] font-black uppercase tracking-wider text-slate-500">Reservation Summary</span>
+                    <span id="sum-nights" class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-black uppercase"></span>
+                </div>
+                <div class="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                        <span class="block text-[9px] font-black uppercase text-slate-400">Guest</span>
+                        <span id="sum-guest" class="font-black text-slate-900 uppercase"></span>
+                    </div>
+                    <div>
+                        <span class="block text-[9px] font-black uppercase text-slate-400">Check-in</span>
+                        <span id="sum-in" class="font-bold text-slate-800"></span>
+                    </div>
+                    <div>
+                        <span class="block text-[9px] font-black uppercase text-slate-400">Check-out</span>
+                        <span id="sum-out" class="font-bold text-slate-800"></span>
+                    </div>
+                    <div class="col-span-2">
+                        <span class="block text-[9px] font-black uppercase text-slate-400">Room / Category</span>
+                        <span id="sum-room" class="font-bold text-slate-800"></span>
+                    </div>
+                    <div>
+                        <span class="block text-[9px] font-black uppercase text-slate-400">Balance Due</span>
+                        <span id="sum-due" class="font-black text-slate-900 text-sm"></span>
+                    </div>
+                </div>
+            </div>
+
+            <div id="saved-card-banner" class="hidden bg-emerald-50 border border-emerald-300 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                        <i data-lucide="check" size="16"></i>
+                    </div>
+                    <div>
+                        <div class="text-xs font-black uppercase text-emerald-900">Card Saved on File</div>
+                        <div id="saved-card-text" class="text-xs font-bold text-emerald-700 mt-0.5"></div>
+                    </div>
+                </div>
+                <button type="button" id="btn-replace-card" class="px-3 py-1.5 rounded bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-black uppercase cursor-pointer">Replace Card</button>
+            </div>
+
+            <form id="card-form" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
+                <div class="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex gap-2.5 text-xs text-indigo-900">
+                    <i data-lucide="lock" size="16" class="text-indigo-600 shrink-0 mt-0.5"></i>
+                    <div>
+                        <strong class="block font-black uppercase text-[10px] tracking-wider">No Immediate Charge</strong>
+                        <p class="text-[11px] font-medium text-indigo-800 mt-0.5 leading-snug">Your card details are tokenized securely with Stripe to guarantee this booking and settle remaining folio balances per property policy.</p>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Cardholder Name</label>
+                    <input type="text" id="cardholder-name" required class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+
+                <div>
+                    <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Credit or Debit Card</label>
+                    <div id="card-element" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5"></div>
+                    <div id="card-errors" class="hidden text-rose-600 text-xs font-bold mt-1.5"></div>
+                </div>
+
+                <button type="submit" id="submit-card-btn" class="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+                    <i data-lucide="shield-check" size="15"></i>
+                    <span>Save Card Guarantee</span>
+                </button>
+            </form>
+        </div>
+    </main>
+
+    <script type="module">
+        import { functions } from './core/config.js';
+        import { formatCurrency } from './core/money.js';
+        import { httpsCallable } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
+
+        const $ = id => document.getElementById(id);
+        const params = new URLSearchParams(window.location.search);
+        const bookingId = (params.get('guarantee') || params.get('bookingId') || '').trim();
+        const token = (params.get('t') || params.get('token') || '').trim();
+
+        let stripeInstance = null;
+        let cardElement = null;
+        let currentSummary = null;
+
+        function showError(msg) {
+            $('state-loading').classList.add('hidden');
+            $('state-ready').classList.add('hidden');
+            $('state-error').classList.remove('hidden');
+            $('error-msg').textContent = msg;
+            if (window.lucide) window.lucide.createIcons();
+        }
+
+        function mountStripeCard(publishableKey) {
+            if (!publishableKey) {
+                showError('Online card guarantee is not yet configured for this property. Please contact the front desk.');
+                return false;
+            }
+            if (!window.Stripe) {
+                showError('Unable to load Stripe Checkout SDK. Please refresh and try again.');
+                return false;
+            }
+            stripeInstance = window.Stripe(publishableKey);
+            const elements = stripeInstance.elements();
+            cardElement = elements.create('card', {
+                hidePostalCode: true,
+                style: {
+                    base: { color: '#0f172a', fontSize: '14px', '::placeholder': { color: '#94a3b8' } },
+                    invalid: { color: '#e11d48', iconColor: '#e11d48' }
+                }
+            });
+            cardElement.mount('#card-element');
+            cardElement.on('change', (ev) => {
+                const errEl = $('card-errors');
+                if (ev.error) {
+                    errEl.textContent = ev.error.message;
+                    errEl.classList.remove('hidden');
+                } else {
+                    errEl.textContent = '';
+                    errEl.classList.add('hidden');
+                }
+            });
+            return true;
+        }
+
+        function updateSavedBanner(card) {
+            if (!card || !card.last4) {
+                $('saved-card-banner').classList.add('hidden');
+                $('card-form').classList.remove('hidden');
+                return;
+            }
+            const expStr = (card.expMonth && card.expYear) ? ` (Exp ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)})` : '';
+            $('saved-card-text').textContent = `${String(card.brand || 'CARD').toUpperCase()} •••• ${card.last4}${expStr}`;
+            $('saved-card-banner').classList.remove('hidden');
+            $('card-form').classList.add('hidden');
+        }
+
+        async function boot() {
+            if (window.lucide) window.lucide.createIcons();
+            if (!bookingId || !token) {
+                showError('This reservation link is missing required verification details. Please request a fresh card link from the property.');
+                return;
+            }
+
+            try {
+                const getGuaranteeFn = httpsCallable(functions, 'getBookingCardGuarantee');
+                const res = await getGuaranteeFn({ bookingId, token });
+                const info = res.data;
+                if (!info || !info.ok) {
+                    showError('Reservation could not be verified.');
+                    return;
+                }
+                currentSummary = info;
+
+                document.title = `${info.propertyName} — Card Guarantee`;
+                $('prop-name').textContent = info.propertyName || 'Reservation Guarantee';
+                const logoStr = String(info.propertyLogo || '').trim();
+                if (/^(https?:\/\/|data:image\/|\.\.?\/)/i.test(logoStr)) {
+                    $('prop-logo').src = logoStr;
+                }
+                if (info.bookId) {
+                    $('ref-badge').textContent = `#${info.bookId}`;
+                    $('ref-badge').classList.remove('hidden');
+                }
+
+                $('sum-guest').textContent = info.guestFirstName || 'Guest';
+                $('sum-in').textContent = info.checkIn || '--';
+                $('sum-out').textContent = info.checkOut || '--';
+                $('sum-room').textContent = info.bookedType || 'Room';
+                $('sum-nights').textContent = `${info.nights || 1} Night${info.nights === 1 ? '' : 's'}`;
+                $('sum-due').textContent = formatCurrency(info.amountDue ?? info.totalPrice ?? 0, info.currency || 'THB', true);
+                $('cardholder-name').value = info.guestFullName || '';
+
+                if (!mountStripeCard(info.publishableKey)) return;
+
+                updateSavedBanner(info.stripeCard);
+
+                $('state-loading').classList.add('hidden');
+                $('state-ready').classList.remove('hidden');
+                if (window.lucide) window.lucide.createIcons();
+            } catch (err) {
+                showError(err?.message || 'Unable to verify reservation link.');
+            }
+        }
+
+        $('btn-replace-card')?.addEventListener('click', () => {
+            $('saved-card-banner').classList.add('hidden');
+            $('card-form').classList.remove('hidden');
+        });
+
+        $('card-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!stripeInstance || !cardElement || !currentSummary) return;
+
+            const btn = $('submit-card-btn');
+            const errEl = $('card-errors');
+            errEl.classList.add('hidden');
+            btn.disabled = true;
+            btn.textContent = 'Saving Card Securely...';
+
+            try {
+                const createIntentFn = httpsCallable(functions, 'createBookingSetupIntent');
+                const intentRes = await createIntentFn({ bookingId, token });
+                const clientSecret = intentRes.data?.clientSecret;
+                if (!clientSecret) throw new Error('Failed to initialize Stripe card verification.');
+
+                const holderName = $('cardholder-name').value.trim() || currentSummary.guestFullName || 'Guest';
+                const { setupIntent, error } = await stripeInstance.confirmCardSetup(clientSecret, {
+                    payment_method: {
+                        card: cardElement,
+                        billing_details: { name: holderName }
+                    }
+                });
+                if (error) throw new Error(error.message);
+
+                const completeFn = httpsCallable(functions, 'completeBookingCardSetup');
+                const doneRes = await completeFn({
+                    bookingId,
+                    token,
+                    setupIntentId: setupIntent.id
+                });
+
+                updateSavedBanner(doneRes.data?.stripeCard);
+                if (window.lucide) window.lucide.createIcons();
+            } catch (err) {
+                errEl.textContent = err?.message || 'Could not save card. Please check card details.';
+                errEl.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Save Card Guarantee';
+            }
+        });
+
+        boot();
+    </script>
+</body>
+</html>

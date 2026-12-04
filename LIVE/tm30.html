@@ -266,7 +266,7 @@
     <script type="module">
         import { db, appId } from './core/config.js';
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { collection, onSnapshot, doc, updateDoc, deleteDoc, query, where, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
         import { loadPropertiesCatalog, toCanonicalPropId, toDisplayPropKey } from './core/properties.js';
         import { customAlert } from './core/ui-dialogs.js';
 
@@ -313,45 +313,179 @@
         let sortDesc = true;
         let listenersStarted = false;
 
-        const DEFAULT_TM30_CREDENTIALS = [];
+        const editingCredPropIds = new Set();
+        const revealedCredPropIds = new Set();
 
         function renderCredentialsModal(props) {
             const container = document.getElementById('credentials-list');
             if (!container) return;
 
-            const merged = [...DEFAULT_TM30_CREDENTIALS];
-            (props || []).forEach(p => {
-                const u = p.tm30User || p.tm30?.username || p.tm30?.user;
-                const pw = p.tm30Pass || p.tm30?.password || p.tm30?.pass;
-                if (!u && !pw) return;
-                const existing = merged.find(m => m.id === p.id);
-                if (existing) {
-                    if (u) existing.user = u;
-                    if (pw) existing.pass = pw;
-                    if (p.name) existing.name = p.name;
-                } else {
-                    merged.push({ id: p.id, name: p.name || p.short, color: 'text-indigo-600', user: u || '', pass: pw || '' });
-                }
-            });
+            container.innerHTML = '';
+            const list = Array.isArray(props) ? props : [];
 
-            if (merged.length === 0) {
-                container.innerHTML = `<div class="text-xs text-slate-500 text-center py-4 font-semibold">No TM30 credentials configured in Property Setup.</div>`;
+            if (list.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'text-xs text-slate-500 text-center py-4 font-semibold';
+                empty.textContent = 'No properties loaded yet. Configure properties in Setup Wizard.';
+                container.appendChild(empty);
                 return;
             }
 
-            container.innerHTML = merged.map(c => `
-                <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-200 shadow-sm">
-                    <div class="text-[11px] ${c.color} font-black uppercase tracking-wider mb-2 border-b border-slate-200 pb-1">${c.name}</div>
-                    <div class="flex flex-col gap-1.5 text-xs">
-                        <div class="flex justify-between items-center hover:bg-white p-1.5 rounded cursor-pointer transition-colors border border-transparent hover:border-slate-200 shadow-sm" onclick="window.copyText('${c.user.replace(/'/g, "\\'")}', '${c.name} Username copied')">
-                            <span class="text-slate-500 font-bold uppercase text-[10px]">User:</span> <span class="text-slate-700 font-bold">${c.user}</span>
-                        </div>
-                        <div class="flex justify-between items-center hover:bg-white p-1.5 rounded cursor-pointer transition-colors border border-transparent hover:border-slate-200 shadow-sm" onclick="window.copyText('${c.pass.replace(/'/g, "\\'")}', '${c.name} Password copied')">
-                            <span class="text-slate-500 font-bold uppercase text-[10px]">Pass:</span> <span class="text-slate-700 font-bold">${c.pass}</span>
-                        </div>
-                    </div>
-                </div>
-            `).join('');
+            list.forEach(p => {
+                const u = (p.tm30User || p.tm30?.username || p.tm30?.user || '').trim();
+                const pw = (p.tm30Pass || p.tm30?.password || p.tm30?.pass || '').trim();
+                const displayName = p.name || p.short || p.id;
+                const isEditing = editingCredPropIds.has(p.id);
+                const isRevealed = revealedCredPropIds.has(p.id);
+
+                const card = document.createElement('div');
+                card.className = 'bg-slate-50 p-2.5 rounded-lg border border-slate-200 shadow-sm';
+
+                const header = document.createElement('div');
+                header.className = 'flex items-center justify-between border-b border-slate-200 pb-1 mb-2';
+
+                const titleEl = document.createElement('div');
+                titleEl.className = 'text-[11px] text-indigo-700 font-black uppercase tracking-wider';
+                titleEl.textContent = displayName;
+                header.appendChild(titleEl);
+
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'text-[10px] font-black uppercase px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-600 hover:text-indigo-700 hover:border-indigo-300 cursor-pointer';
+                editBtn.textContent = isEditing ? 'Cancel' : (u || pw ? 'Edit' : '+ Add Login');
+                editBtn.addEventListener('click', () => {
+                    if (isEditing) editingCredPropIds.delete(p.id);
+                    else editingCredPropIds.add(p.id);
+                    renderCredentialsModal(propertiesCatalog);
+                });
+                header.appendChild(editBtn);
+                card.appendChild(header);
+
+                if (isEditing) {
+                    const form = document.createElement('div');
+                    form.className = 'space-y-2 text-xs';
+
+                    const uInput = document.createElement('input');
+                    uInput.type = 'text';
+                    uInput.value = u;
+                    uInput.placeholder = 'TM30 Username / Email';
+                    uInput.className = 'w-full px-2 py-1.5 bg-white border border-slate-300 rounded font-mono text-xs text-slate-800';
+
+                    const pInput = document.createElement('input');
+                    pInput.type = 'text';
+                    pInput.value = pw;
+                    pInput.placeholder = 'TM30 Password';
+                    pInput.autocomplete = 'off';
+                    pInput.className = 'w-full px-2 py-1.5 bg-white border border-slate-300 rounded font-mono text-xs text-slate-800';
+
+                    const actions = document.createElement('div');
+                    actions.className = 'flex justify-end gap-1.5';
+
+                    const saveBtn = document.createElement('button');
+                    saveBtn.type = 'button';
+                    saveBtn.className = 'px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-black text-[10px] uppercase cursor-pointer';
+                    saveBtn.textContent = 'Save Login';
+                    saveBtn.addEventListener('click', async () => {
+                        const nextUser = uInput.value.trim();
+                        const nextPass = pInput.value.trim();
+                        saveBtn.disabled = true;
+                        saveBtn.textContent = 'Saving...';
+                        try {
+                            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'properties', p.id), {
+                                tm30User: nextUser,
+                                tm30Pass: nextPass,
+                                updatedAt: new Date().toISOString()
+                            }, { merge: true });
+                            p.tm30User = nextUser;
+                            p.tm30Pass = nextPass;
+                            if (Array.isArray(window.availableProperties)) {
+                                const cached = window.availableProperties.find(item => item.id === p.id);
+                                if (cached) {
+                                    cached.tm30User = nextUser;
+                                    cached.tm30Pass = nextPass;
+                                }
+                            }
+                            editingCredPropIds.delete(p.id);
+                            showToast('Saved', `${displayName} TM30 login updated.`, 'success');
+                            renderCredentialsModal(propertiesCatalog);
+                        } catch (err) {
+                            console.error('[Save TM30 Credentials Error]:', err);
+                            showToast('Error', 'Could not save TM30 login.', 'error');
+                            saveBtn.disabled = false;
+                            saveBtn.textContent = 'Save Login';
+                        }
+                    });
+
+                    actions.appendChild(saveBtn);
+                    form.appendChild(uInput);
+                    form.appendChild(pInput);
+                    form.appendChild(actions);
+                    card.appendChild(form);
+                } else if (!u && !pw) {
+                    const emptyNote = document.createElement('div');
+                    emptyNote.className = 'text-[11px] text-slate-400 font-semibold italic py-1';
+                    emptyNote.textContent = 'Not set yet — click "+ Add Login" or configure in Setup.';
+                    card.appendChild(emptyNote);
+                } else {
+                    const rows = document.createElement('div');
+                    rows.className = 'flex flex-col gap-1.5 text-xs';
+
+                    const userRow = document.createElement('div');
+                    userRow.className = 'flex justify-between items-center hover:bg-white p-1.5 rounded cursor-pointer transition-colors border border-transparent hover:border-slate-200 shadow-sm gap-2';
+                    userRow.title = 'Click to copy username';
+                    const userLbl = document.createElement('span');
+                    userLbl.className = 'text-slate-500 font-bold uppercase text-[10px] shrink-0';
+                    userLbl.textContent = 'User:';
+                    const userVal = document.createElement('span');
+                    userVal.className = 'text-slate-700 font-bold font-mono truncate';
+                    userVal.textContent = u || '—';
+                    userRow.appendChild(userLbl);
+                    userRow.appendChild(userVal);
+                    if (u) {
+                        userRow.addEventListener('click', () => window.copyText(u, `${displayName} Username copied`));
+                    }
+
+                    const passRow = document.createElement('div');
+                    passRow.className = 'flex justify-between items-center hover:bg-white p-1.5 rounded cursor-pointer transition-colors border border-transparent hover:border-slate-200 shadow-sm gap-2';
+                    passRow.title = 'Click to copy password';
+                    const passLbl = document.createElement('span');
+                    passLbl.className = 'text-slate-500 font-bold uppercase text-[10px] shrink-0';
+                    passLbl.textContent = 'Pass:';
+
+                    const passRight = document.createElement('div');
+                    passRight.className = 'flex items-center gap-1.5 min-w-0';
+
+                    const passVal = document.createElement('span');
+                    passVal.className = 'text-slate-700 font-bold font-mono truncate';
+                    passVal.textContent = pw ? (isRevealed ? pw : '••••••••') : '—';
+
+                    passRight.appendChild(passVal);
+
+                    if (pw) {
+                        const toggleBtn = document.createElement('button');
+                        toggleBtn.type = 'button';
+                        toggleBtn.className = 'text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 shrink-0 cursor-pointer';
+                        toggleBtn.textContent = isRevealed ? 'Hide' : 'Show';
+                        toggleBtn.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            if (isRevealed) revealedCredPropIds.delete(p.id);
+                            else revealedCredPropIds.add(p.id);
+                            renderCredentialsModal(propertiesCatalog);
+                        });
+                        passRight.appendChild(toggleBtn);
+                        passRow.addEventListener('click', () => window.copyText(pw, `${displayName} Password copied`));
+                    }
+
+                    passRow.appendChild(passLbl);
+                    passRow.appendChild(passRight);
+
+                    rows.appendChild(userRow);
+                    rows.appendChild(passRow);
+                    card.appendChild(rows);
+                }
+
+                container.appendChild(card);
+            });
         }
 
         function syncNavigationLinks(filterVal) {

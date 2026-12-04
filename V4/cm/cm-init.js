@@ -19,6 +19,55 @@ import { pushToChannexAPI, saveAndSync } from '../channex.js';
 
 export let hasUnsavedChanges = false;
 export let hasLoadedPricingFromCloud = false;
+let isCmSyncRunning = false;
+
+export async function cmSaveAndSync(btn, mode = 'delta') {
+    if (isCmSyncRunning) return;
+    isCmSyncRunning = true;
+
+    const targetBtn = btn || document.getElementById('btn-save-sync');
+    const origHtml = targetBtn ? targetBtn.innerHTML : '';
+    const origClass = targetBtn ? targetBtn.className : '';
+    const si = document.getElementById('save-indicator');
+
+    const spinSvg = '<svg class="animate-spin w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+
+    if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.classList.add('opacity-80', 'cursor-wait', 'ring-2', 'ring-amber-300');
+        targetBtn.innerHTML = `${spinSvg} <span>${mode === 'full' ? 'SAVING &amp; FULL SYNCING...' : 'SAVING &amp; SYNCING...'}</span>`;
+    }
+    if (si) {
+        si.innerText = mode === 'full' ? '● SAVING & FULL SYNCING...' : '● SAVING & SYNCING...';
+        si.className = 'text-[9.5px] font-black uppercase tracking-widest text-indigo-600 mr-2 opacity-100 animate-pulse';
+    }
+
+    const btnProxy = targetBtn ? {
+        get innerHTML() { return origHtml; },
+        set innerHTML(val) {
+            const label = String(val || '').trim();
+            if (label && label !== origHtml) {
+                targetBtn.innerHTML = `${spinSvg} <span>${label}</span>`;
+            }
+        },
+        set disabled(v) {
+            targetBtn.disabled = !!v;
+        }
+    } : null;
+
+    try {
+        return await saveAndSync(btnProxy, mode);
+    } finally {
+        isCmSyncRunning = false;
+        if (targetBtn) {
+            targetBtn.innerHTML = origHtml;
+            targetBtn.className = origClass;
+            targetBtn.disabled = false;
+        }
+        updateSaveIndicator();
+        if (window.lucide) window.lucide.createIcons();
+    }
+}
 
 const parseIfJson = (val, fallback) => {
     if (typeof val === 'string') {
@@ -580,6 +629,7 @@ if (typeof window !== 'undefined') {
     window.markCmDirty = markCmDirty;
     window.markUnsavedChanges = markUnsavedChanges;
     window.discardUnsavedChanges = discardUnsavedChanges;
+    window.cmSaveAndSync = cmSaveAndSync;
     window.onChannexSyncComplete = onChannexSyncComplete;
     window.updateSaveIndicator = updateSaveIndicator;
     window.savePricingToCloud = savePricingToCloud;
