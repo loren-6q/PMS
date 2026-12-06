@@ -151,9 +151,14 @@
                         <i data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i>
                         <span class="text-xs font-black uppercase tracking-wider text-slate-200">Verify Guest Details</span>
                     </div>
-                    <button type="button" onclick="window.retakePhoto()" class="text-[10px] font-black uppercase text-slate-400 hover:text-slate-200 bg-slate-700/60 px-2 py-1 rounded border border-slate-600/50 cursor-pointer">
-                        Retake
-                    </button>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="window.retrySingleOcr()" class="text-[10px] font-black uppercase text-indigo-300 hover:text-white bg-indigo-600/40 px-2 py-1 rounded border border-indigo-500/50 cursor-pointer">
+                            Retry AI
+                        </button>
+                        <button type="button" onclick="window.retakePhoto()" class="text-[10px] font-black uppercase text-slate-400 hover:text-slate-200 bg-slate-700/60 px-2 py-1 rounded border border-slate-600/50 cursor-pointer">
+                            Retake
+                        </button>
+                    </div>
                 </div>
 
                 <div class="grid grid-cols-2 gap-2 text-xs">
@@ -304,6 +309,7 @@
 
         let currentCompressedBase64 = null;
         let uploadedPhotoUrl = null;
+        let currentUploadPromise = null;
         let timerInterval = null;
 
         let currentPropertyRooms = [];
@@ -313,6 +319,42 @@
         // Sequential Background Worker Queue State
         const localRushQueue = [];
         let isWorkerActive = false;
+
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function formatOcrError(err) {
+            const code = String(err?.code || '').toLowerCase();
+            const rawMsg = String(err?.message || 'OCR request failed');
+            if (code.includes('deadline-exceeded') || /deadline-exceeded|timed out/i.test(rawMsg)) {
+                return 'Passport OCR timed out. Tap Retry AI (or ensure latest functions are deployed to swimspms).';
+            }
+            if (code.includes('not-found') || /404|not found/i.test(rawMsg)) {
+                return 'parsePassportScan function not deployed on swimspms yet.';
+            }
+            if (code.includes('unauthenticated') || code.includes('permission-denied')) {
+                return 'Scanner backend permission denied on swimspms.';
+            }
+            return rawMsg;
+        }
+
+        async function readImageBlobAsBase64(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const dataUrl = String(reader.result || '');
+                    resolve(dataUrl.split(',')[1] || '');
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+        }
 
         function getActivePropertyId() {
             const val = document.getElementById('property-select')?.value || window.currentPropertyId || '';
@@ -611,15 +653,20 @@
                 });
 
                 const thumb = sub.photoUrl || (sub.photoBase64 ? `data:image/jpeg;base64,${sub.photoBase64}` : '');
+                const hasExtracted = !!(sub.firstName || sub.lastName || sub.passportNumber);
+                const isOcrFailed = !isOcrPending && (sub.ocrFailed || !hasExtracted);
                 const nameDisplay = (sub.firstName || sub.lastName)
-                    ? `${sub.lastName || ''}, ${sub.firstName || ''}`.trim()
-                    : (isOcrPending ? 'Reading Passport (AI)...' : 'Passport Captured');
+                    ? escapeHtml(`${sub.lastName || ''}, ${sub.firstName || ''}`.trim())
+                    : (isOcrPending ? 'Reading Passport (AI)...' : (isOcrFailed ? 'OCR Failed / Blank' : 'Passport Captured'));
 
-                const passDisplay = sub.passportNumber ? `ID: ${sub.passportNumber}` : (isOcrPending ? 'Extracting...' : 'Pending OCR');
-                const natDisplay = sub.nationality ? `NAT: ${sub.nationality}` : '';
+                const passDisplay = sub.passportNumber ? `ID: ${escapeHtml(sub.passportNumber)}` : (isOcrPending ? 'Extracting...' : (isOcrFailed ? 'No ID parsed' : 'Pending OCR'));
+                const natDisplay = sub.nationality ? `NAT: ${escapeHtml(sub.nationality)}` : '';
+                const errHintHtml = (isOcrFailed && sub.ocrError)
+                    ? `<div class="text-[10px] font-bold text-red-400 truncate" title="${escapeHtml(sub.ocrError)}">${escapeHtml(sub.ocrError)}</div>`
+                    : '';
 
                 html += `
-                <div id="rush-card-${sub.id}" class="bg-slate-800 border ${hasRoom ? 'border-emerald-500/60 bg-slate-800/90' : 'border-amber-500/40'} rounded-2xl p-2.5 shadow-md flex items-center gap-3 transition-all">
+                <div id="rush-card-${sub.id}" class="bg-slate-800 border ${isOcrFailed ? 'border-red-500/60' : hasRoom ? 'border-emerald-500/60 bg-slate-800/90' : 'border-amber-500/40'} rounded-2xl p-2.5 shadow-md flex items-center gap-3 transition-all">
                     <div class="w-14 h-14 rounded-xl bg-slate-900 border border-slate-700 overflow-hidden shrink-0 flex items-center justify-center relative">
                         ${thumb ? `<img src="${thumb}" alt="Passport" class="w-full h-full object-cover">` : `<i data-lucide="image" class="w-6 h-6 text-slate-500"></i>`}
                         ${isOcrPending ? `<div class="absolute inset-0 bg-slate-900/80 flex items-center justify-center"><i data-lucide="loader-2" class="w-4 h-4 animate-spin text-amber-400"></i></div>` : ''}
@@ -627,9 +674,9 @@
 
                     <div class="flex-1 min-w-0 flex flex-col gap-1.5">
                         <div class="flex items-center justify-between gap-1 leading-tight">
-                            <span class="font-black text-xs uppercase text-slate-100 truncate">${nameDisplay}</span>
-                            <span class="${hasRoom ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border-amber-500/40'} text-[9px] font-black px-1.5 py-0.5 rounded border uppercase shrink-0">
-                                ${hasRoom ? `&#10003; ${assignedRoom}` : 'NEEDS ROOM'}
+                            <span class="font-black text-xs uppercase ${isOcrFailed ? 'text-red-300' : 'text-slate-100'} truncate">${nameDisplay}</span>
+                            <span class="${hasRoom ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : isOcrFailed ? 'bg-red-500/20 text-red-300 border-red-500/40' : 'bg-amber-500/20 text-amber-300 border-amber-500/40'} text-[9px] font-black px-1.5 py-0.5 rounded border uppercase shrink-0">
+                                ${hasRoom ? `&#10003; ${escapeHtml(assignedRoom)}` : (isOcrFailed ? 'OCR FAILED' : 'NEEDS ROOM')}
                             </span>
                         </div>
 
@@ -637,11 +684,13 @@
                             <span>${passDisplay}</span>
                             ${natDisplay ? `<span class="text-purple-300 font-bold">${natDisplay}</span>` : ''}
                         </div>
+                        ${errHintHtml}
 
                         <div class="flex items-center gap-1.5 mt-0.5">
                             <select onchange="window.assignRoomToRushCard('${sub.id}', this.value)" class="w-full bg-slate-900 border ${hasRoom ? 'border-emerald-600' : 'border-amber-500/80'} text-amber-300 text-xs font-black uppercase rounded-lg px-2 py-1 outline-none cursor-pointer">
                                 ${roomOptionsHtml}
                             </select>
+                            ${isOcrFailed && thumb ? `<button type="button" onclick="window.retryRushOcr('${sub.id}')" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-black uppercase px-2.5 py-1.5 rounded-lg cursor-pointer" title="Retry AI OCR">Retry</button>` : ''}
                         </div>
                     </div>
                 </div>`;
@@ -705,6 +754,39 @@
             showToast("Refreshed", "Staging tray updated.", "success");
         };
 
+        window.retryRushOcr = async (subId) => {
+            const sub = rushSubmissions.find(s => s.id === subId);
+            if (!sub) return;
+
+            try {
+                let base64 = sub.photoBase64 || "";
+                if (!base64 && sub.photoUrl) {
+                    const resp = await fetch(sub.photoUrl);
+                    if (!resp.ok) throw new Error("Could not fetch stored passport photo");
+                    const blob = await resp.blob();
+                    base64 = await readImageBlobAsBase64(blob);
+                }
+                if (!base64) {
+                    showToast("No Photo", "No passport image available to retry OCR.", "error");
+                    return;
+                }
+
+                const subRef = doc(db, 'artifacts', appId, 'public', 'data', 'submissions', subId);
+                await updateDoc(subRef, { status: "queued", ocrFailed: false, ocrError: "" });
+                localRushQueue.push({
+                    docId: subId,
+                    base64,
+                    property: sub.property || getActivePropertyId()
+                });
+                updateWorkerStatus();
+                if (!isWorkerActive) {
+                    processNextInRushQueue();
+                }
+            } catch (err) {
+                showToast("Retry Failed", err.message || "Could not re-queue photo.", "error");
+            }
+        };
+
         window.handleRushImageCaptured = async (event) => {
             const file = event.target.files?.[0];
             if (!file) return;
@@ -712,7 +794,7 @@
 
             try {
                 showToast("Snapping...", "Downscaling & adding to rush queue...", "success");
-                const compressedBase64 = await resizeImageToMaxDimension(file, 1400);
+                const compressedBase64 = await resizeImageToMaxDimension(file, 1200);
                 await enqueueRushPassport(compressedBase64);
             } catch (err) {
                 showToast("Capture Error", err.message, "error");
@@ -728,7 +810,7 @@
 
             try {
                 for (let i = 0; i < files.length; i++) {
-                    const base64 = await resizeImageToMaxDimension(files[i], 1400);
+                    const base64 = await resizeImageToMaxDimension(files[i], 1200);
                     await enqueueRushPassport(base64);
                 }
                 showToast("Batch Ready!", `${files.length} passports queued. Background OCR starting.`, "success");
@@ -788,16 +870,20 @@
             const subRef = doc(db, 'artifacts', appId, 'public', 'data', 'submissions', job.docId);
 
             try {
-                await updateDoc(subRef, { status: "ocr_running" });
+                await updateDoc(subRef, { status: "ocr_running", ocrFailed: false, ocrError: "" });
 
-                const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 35000 });
+                const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 65000 });
                 const ocrResult = await parseFn({ imageBase64: job.base64 });
                 const guestData = ocrResult?.data?.data || {};
 
-                const fName = String(guestData.firstName || '').toUpperCase();
-                const lName = String(guestData.lastName || '').toUpperCase();
+                const fName = String(guestData.firstName || '').trim().toUpperCase();
+                const lName = String(guestData.lastName || '').trim().toUpperCase();
                 const pNum = String(guestData.passportNumber || '').toUpperCase().replace(/\s/g, '');
                 const nat = String(guestData.nationality || '').toUpperCase().trim();
+
+                if (!fName && !lName && !pNum) {
+                    throw new Error("OCR returned blank passport fields.");
+                }
 
                 let photoUrl = "";
                 try {
@@ -808,7 +894,7 @@
 
                 await updateDoc(subRef, {
                     firstName: fName,
-                    middleName: String(guestData.middleName || '').toUpperCase(),
+                    middleName: String(guestData.middleName || '').trim().toUpperCase(),
                     lastName: lName,
                     passportNumber: pNum,
                     nationality: nat,
@@ -817,14 +903,31 @@
                     dobYear: String(guestData.dobYear || ''),
                     gender: String(guestData.gender || 'M').toUpperCase().charAt(0),
                     photoUrl: photoUrl || "",
-                    photoBase64: null,
+                    photoBase64: photoUrl ? null : job.base64,
+                    ocrFailed: false,
+                    ocrError: "",
                     status: "processing"
                 });
 
-                showToast("Extracted!", `${fName} ${lName} (${pNum}) ready for room.`, "success");
+                showToast("Extracted!", `${fName} ${lName} (${pNum || 'NO ID'}) ready for room.`, "success");
             } catch (err) {
-                console.error("Rush worker error:", err);
-                await updateDoc(subRef, { status: "processing" });
+                const errMsg = formatOcrError(err);
+                console.warn("Rush worker error:", err);
+                showToast("OCR Failed", errMsg, "error");
+
+                let photoUrl = "";
+                try {
+                    photoUrl = await uploadPhotoToStorage(job.base64, job.property);
+                } catch (e) {
+                    console.warn("Fallback storage upload bypassed:", e);
+                }
+
+                await updateDoc(subRef, {
+                    status: "processing",
+                    ocrFailed: true,
+                    ocrError: errMsg,
+                    ...(photoUrl ? { photoUrl, photoBase64: null } : {})
+                });
             }
 
             await new Promise(r => setTimeout(r, 2500));
@@ -870,6 +973,61 @@
             if (gal) gal.value = '';
             currentCompressedBase64 = null;
             uploadedPhotoUrl = null;
+            currentUploadPromise = null;
+        };
+
+        async function runSingleOcr(base64) {
+            const reviewCard = document.getElementById('review-card');
+            const processingBadge = document.getElementById('processing-badge');
+            const processingText = document.getElementById('processing-text');
+            const timerEl = document.getElementById('processing-timer');
+
+            reviewCard.classList.add('hidden');
+            processingBadge.classList.remove('hidden');
+            processingText.innerText = "Reading Passport (AI)...";
+
+            let seconds = 0;
+            timerEl.innerText = "0s elapsed";
+            if (timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                seconds++;
+                timerEl.innerText = `${seconds}s elapsed`;
+            }, 1000);
+
+            try {
+                const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 65000 });
+                const ocrResult = await parseFn({ imageBase64: base64 });
+                const guestData = ocrResult?.data?.data || {};
+
+                clearInterval(timerInterval);
+                populateReviewCard(guestData);
+                processingBadge.classList.add('hidden');
+                reviewCard.classList.remove('hidden');
+                if (window.lucide) window.lucide.createIcons();
+
+                const hasData = !!(guestData.firstName || guestData.lastName || guestData.passportNumber);
+                if (!hasData) {
+                    showToast("Blank OCR Result", "Could not read passport text. Retake clearly or enter manually.", "error");
+                } else {
+                    showToast("Extracted!", "Review details and push to queue.", "success");
+                }
+            } catch (err) {
+                clearInterval(timerInterval);
+                console.warn("OCR Extraction Error:", err);
+                processingBadge.classList.add('hidden');
+                populateReviewCard({});
+                reviewCard.classList.remove('hidden');
+                if (window.lucide) window.lucide.createIcons();
+                showToast("Extraction Issue", formatOcrError(err), "error");
+            }
+        }
+
+        window.retrySingleOcr = async () => {
+            if (!currentCompressedBase64) {
+                showToast("No Photo", "Please snap or pick a passport photo first.", "error");
+                return;
+            }
+            await runSingleOcr(currentCompressedBase64);
         };
 
         window.handleImageSelected = async (event) => {
@@ -889,42 +1047,25 @@
             previewState.classList.remove('hidden');
             processingBadge.classList.remove('hidden');
             processingText.innerText = "Compressing Photo...";
-
-            let seconds = 0;
             timerEl.innerText = "0s elapsed";
-            if (timerInterval) clearInterval(timerInterval);
-            timerInterval = setInterval(() => {
-                seconds++;
-                timerEl.innerText = `${seconds}s elapsed`;
-            }, 1000);
 
             try {
-                currentCompressedBase64 = await resizeImageToMaxDimension(file, 1400);
+                currentCompressedBase64 = await resizeImageToMaxDimension(file, 1200);
                 previewImg.src = `data:image/jpeg;base64,${currentCompressedBase64}`;
-                processingText.innerText = "Reading Passport (AI)...";
 
-                uploadPhotoToStorage(currentCompressedBase64)
-                    .then(url => { uploadedPhotoUrl = url; })
-                    .catch(err => { console.warn("Storage upload bypassed:", err); });
+                currentUploadPromise = uploadPhotoToStorage(currentCompressedBase64)
+                    .then(url => { uploadedPhotoUrl = url; return url; })
+                    .catch(err => { console.warn("Storage upload bypassed:", err); return null; });
 
-                const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 30000 });
-                const ocrResult = await parseFn({ imageBase64: currentCompressedBase64 });
-                const guestData = ocrResult?.data?.data || {};
-
-                clearInterval(timerInterval);
-                populateReviewCard(guestData);
-                processingBadge.classList.add('hidden');
-                reviewCard.classList.remove('hidden');
-                if (window.lucide) window.lucide.createIcons();
-                showToast("Extracted!", "Review details and push to queue.", "success");
+                await runSingleOcr(currentCompressedBase64);
             } catch (err) {
                 clearInterval(timerInterval);
-                console.error("OCR Extraction Error:", err);
+                console.warn("Image compression error:", err);
                 processingBadge.classList.add('hidden');
                 populateReviewCard({});
                 reviewCard.classList.remove('hidden');
                 if (window.lucide) window.lucide.createIcons();
-                showToast("Extraction Issue", err.message || "Manual edit required", "error");
+                showToast("Photo Error", err.message || "Could not read selected image", "error");
             }
         };
 
@@ -992,6 +1133,12 @@
                     } catch (pmsUpdateErr) {
                         console.warn("Notice: PMS note update bypassed:", pmsUpdateErr);
                     }
+                }
+
+                if (!uploadedPhotoUrl && currentUploadPromise) {
+                    try {
+                        uploadedPhotoUrl = await currentUploadPromise;
+                    } catch (_) {}
                 }
 
                 await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'submissions'), {
@@ -1077,7 +1224,7 @@
                         const ctx = canvas.getContext('2d');
                         ctx.drawImage(img, 0, 0, width, height);
 
-                        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+                        const dataUrl = canvas.toDataURL('image/jpeg', 0.80);
                         resolve(dataUrl.split(',')[1]);
                     };
                     img.onerror = reject;

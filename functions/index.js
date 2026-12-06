@@ -4,7 +4,7 @@ const { defineSecret } = require("firebase-functions/params");
 const { getFunctions } = require("firebase-admin/functions");
 const admin = require("firebase-admin");
 const axios = require("axios");
-const { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } = require("@google/generative-ai");
+const { GoogleGenAI, Type, ThinkingLevel } = require("@google/genai");
 const crypto = require("crypto");
 
 if (!admin.apps.length) {
@@ -765,6 +765,160 @@ exports.resolveBookingHold = onCall({
     }
 });
 
+const PASSPORT_OCR_PROMPT = `Analyze this passport biographical page. Extract the fields and return them strictly inside a valid flat JSON object containing:
+- firstName: First name only (from Given Names)
+- middleName: Any remaining words in Given Names (empty string if none)
+- lastName: Surname
+- gender: Look at the Sex field, output exactly "M" or "F"
+- passportNumber: Document / passport number without spaces
+- nationality: Look at Nationality field, output ONLY the 3-letter country code
+- dobDay: Strictly 2-digit day of birth
+- dobMonth: Strictly 2-digit month of birth
+- dobYear: 4-digit year of birth
+Output only RAW JSON with no markdown formatting.`;
+
+const PASSPORT_OCR_SCHEMA = {
+    type: Type.OBJECT,
+    properties: {
+        firstName: { type: Type.STRING },
+        middleName: { type: Type.STRING },
+        lastName: { type: Type.STRING },
+        gender: { type: Type.STRING },
+        passportNumber: { type: Type.STRING },
+        nationality: { type: Type.STRING },
+        dobDay: { type: Type.STRING },
+        dobMonth: { type: Type.STRING },
+        dobYear: { type: Type.STRING }
+    },
+    required: ["firstName", "lastName", "passportNumber", "nationality", "gender", "dobDay", "dobMonth", "dobYear"]
+};
+
+const PASSPORT_OCR_MODELS = ["gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash"];
+
+function parsePassportJsonResponse(rawText) {
+    const cleaned = String(rawText || "")
+        .replace(/`{3}[a-zA-Z]*\n?/gi, "")
+        .replace(/`{3}\n?/g, "")
+        .trim();
+
+    let parsed;
+    try {
+        parsed = JSON.parse(cleaned);
+    } catch (_) {
+        const start = cleaned.indexOf("{");
+        const end = cleaned.lastIndexOf("}");
+        if (start === -1 || end <= start) {
+            throw new Error("OCR response did not contain valid JSON");
+        }
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+    }
+
+    const genderChar = String(parsed.gender || "M").trim().toUpperCase().charAt(0);
+    return {
+        firstName: String(parsed.firstName || "").trim(),
+        middleName: String(parsed.middleName || "").trim(),
+        lastName: String(parsed.lastName || "").trim(),
+        gender: genderChar === "F" ? "F" : "M",
+        passportNumber: String(parsed.passportNumber || "").toUpperCase().replace(/\s+/g, ""),
+        nationality: String(parsed.nationality || "").toUpperCase().trim().slice(0, 3),
+        dobDay: String(parsed.dobDay || "").trim().padStart(2, "0").slice(-2).replace(/^00$/, ""),
+        dobMonth: String(parsed.dobMonth || "").trim().padStart(2, "0").slice(-2).replace(/^00$/, ""),
+        dobYear: String(parsed.dobYear || "").trim()
+    };
+}
+
+function withTimeout(promise, ms, label) {
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
+async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeType = "image/jpeg", options = {}) {
+    const { maxAttemptsPerModel = 2, timeoutMs = 20000 } = options;
+    const key = sanitizeSecret(geminiKey);
+    if (!key) {
+        throw new Error("GEMINI_API_KEY secret is missing or empty.");
+    }
+
+    let cleanBase64 = String(rawImageBase64 || "").trim();
+    let mimeType = ["image/jpeg", "image/png", "image/webp"].includes(defaultMimeType) ? defaultMimeType : "image/jpeg";
+    const dataUrlMatch = cleanBase64.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+    if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataUrlMatch[1].toLowerCase();
+        cleanBase64 = dataUrlMatch[2];
+    }
+    if (!cleanBase64) {
+        throw new Error("Empty passport image payload.");
+    }
+
+    const ai = new GoogleGenAI({
+        apiKey: key,
+        httpOptions: {
+            headers: {
+                "User-Agent": "aistudio-build"
+            }
+        }
+    });
+
+    let lastError = null;
+    for (const modelName of PASSPORT_OCR_MODELS) {
+        for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
+            try {
+                const config = {
+                    responseMimeType: "application/json",
+                    responseSchema: PASSPORT_OCR_SCHEMA
+                };
+                if (modelName === "gemini-4-hydrogen") {
+                    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+                }
+
+                const response = await withTimeout(
+                    ai.models.generateContent({
+                        model: modelName,
+                        contents: {
+                            parts: [
+                                { inlineData: { data: cleanBase64, mimeType } },
+                                { text: PASSPORT_OCR_PROMPT }
+                            ]
+                        },
+                        config
+                    }),
+                    timeoutMs,
+                    modelName
+                );
+
+                const rawText = response && typeof response.text === "string" ? response.text : "";
+                if (rawText.trim()) {
+                    console.log(`[OCR SUCCESS] Extracted passport using ${modelName}`);
+                    return parsePassportJsonResponse(rawText);
+                }
+                lastError = new Error(`Empty response from ${modelName}`);
+            } catch (err) {
+                lastError = err;
+                const msg = String(err?.message || err || "");
+                console.warn(`[OCR ATTEMPT FAILED] (${modelName} attempt ${attempt + 1}): ${msg}`);
+
+                if (/API_KEY_INVALID|PERMISSION_DENIED|\b403\b/i.test(msg)) {
+                    throw err;
+                }
+                if (/NOT_FOUND|not found|is not supported|\b404\b|GenerateRequestsPerDay|quotaValue|RESOURCE_EXHAUSTED|\b429\b|timed out/i.test(msg)) {
+                    break;
+                }
+
+                const delayMatch = msg.match(/retry in (\d+(?:\.\d+)?)s/i);
+                const waitMs = delayMatch ? Math.ceil(parseFloat(delayMatch[1]) * 1000) + 1000 : 1500;
+                if (attempt < maxAttemptsPerModel - 1) {
+                    await new Promise(r => setTimeout(r, waitMs));
+                }
+            }
+        }
+    }
+
+    throw lastError || new Error("Passport OCR service unavailable");
+}
+
 // 1. LIGHTNING FAST WEBHOOK
 exports.telegramBotWebhook = onRequest({
     secrets: [telegramToken, geminiApiKey],
@@ -881,68 +1035,13 @@ exports.processPassportTask = onTaskDispatched({
         const downloadResponse = await axios.get(fileUrl, { responseType: "arraybuffer" });
         const imageBase64 = Buffer.from(downloadResponse.data).toString("base64");
 
-        const genAI = new GoogleGenerativeAI(geminiKey);
-
-        const prompt = `Analyze this passport biographical page. Extract the fields and return them strictly inside a valid flat JSON block containing: 
-        firstName (First name only), 
-        middleName (Any remaining words in the "Given Names" field. If none, leave blank),
-        lastName (The "Surname" field),
-        gender (Look at the "Sex" field. Output exactly "M" or "F"),
-        passportNumber (The document number),
-        nationality (Look at the 'Nationality' field. Extract ONLY the 3-letter country code),
-        dobDay (Strictly 2-digit day of birth),
-        dobMonth (Strictly 2-digit month of birth),
-        dobYear (4-digit year of birth).
-        Do not include Markdown formatting. Output only RAW JSON.`;
-
-        const CANDIDATE_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"];
-        let result = null;
-        let lastError = null;
-
-        for (const modelName of CANDIDATE_MODELS) {
-            for (let attempt = 0; attempt < 2; attempt++) {
-                try {
-                    const model = genAI.getGenerativeModel({
-                        model: modelName,
-                        generationConfig: { responseMimeType: "application/json" },
-                        safetySettings: [
-                            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
-                            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
-                            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
-                            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
-                        ]
-                    });
-
-                    result = await model.generateContent([prompt, { inlineData: { data: imageBase64, mimeType: "image/jpeg" } }]);
-                    if (result && result.response) {
-                        console.log(`[OCR SUCCESS] Extracted passport using ${modelName}`);
-                        break;
-                    }
-                } catch (apiError) {
-                    lastError = apiError;
-                    console.warn(`[OCR ATTEMPT FAILED] (${modelName} attempt ${attempt + 1}): ${apiError.message}`);
-
-                    if (apiError.message.includes("GenerateRequestsPerDay") || apiError.message.includes("quotaValue") || apiError.message.includes("429")) {
-                        console.log(`[QUOTA SHIFT] Model ${modelName} exceeded quota. Moving to fallback model...`);
-                        break;
-                    }
-
-                    const delayMatch = apiError.message.match(/retry in (\d+(?:\.\d+)?)s/i);
-                    const waitMs = delayMatch ? Math.ceil(parseFloat(delayMatch[1]) * 1000) + 1000 : 3000;
-                    if (attempt < 1) await new Promise(r => setTimeout(r, waitMs));
-                }
-            }
-            if (result) break;
-        }
-
-        if (!result) {
-            await sendTelegramText(chatId, `⚠️ *AI Extraction Failed:*\n\n${lastError ? lastError.message : "Service Unavailable"}\n\nPlease wait a moment and send the image again.`, botToken);
+        let guestData = null;
+        try {
+            guestData = await extractPassportWithGemini(geminiKey, imageBase64, "image/jpeg");
+        } catch (ocrErr) {
+            await sendTelegramText(chatId, `⚠️ *AI Extraction Failed:*\n\n${ocrErr ? ocrErr.message : "Service Unavailable"}\n\nPlease wait a moment and send the image again.`, botToken);
             return;
         }
-
-        let outputText = result.response.text();
-        outputText = outputText.replace(/`{3}[a-zA-Z]*\n?/gi, '').replace(/`{3}\n?/g, '').trim();
-        const guestData = JSON.parse(outputText);
 
         const appId = 'hotel-pms-v1';
         const cleanPassport = (guestData.passportNumber || "").toUpperCase().replace(/\s/g, '');
@@ -1784,88 +1883,43 @@ exports.parsePassportScan = onCall({
     secrets: [geminiApiKey],
     region: "asia-southeast1",
     memory: "512MiB",
-    timeoutSeconds: 60,
-    cors: true
+    timeoutSeconds: 120,
+    cors: true,
+    invoker: "public"
 }, async (request) => {
     const data = request.data || {};
     const imageBase64 = data.imageBase64;
 
     if (!imageBase64) {
-        throw new HttpsError('invalid-argument', 'Missing image base64 data');
-    }
-
-    const geminiKey = sanitizeSecret(geminiApiKey.value());
-    const genAI = new GoogleGenerativeAI(geminiKey);
-
-    const prompt = `Analyze this passport biographical page. Extract the fields and return them strictly inside a valid flat JSON block containing: 
-    firstName (First name only), 
-    middleName (Any remaining words in the "Given Names" field. If none, leave blank),
-    lastName (The "Surname" field),
-    gender (Look at the "Sex" field. Output exactly 'M' or 'F'),
-    passportNumber (The document number),
-    nationality (Look at Nationality. Extract ONLY the 3-letter country code),
-    dobDay (Strictly 2-digit day of birth),
-    dobMonth (Strictly 2-digit month of birth),
-    dobYear (4-digit year of birth).
-    Do not include Markdown formatting. Output only RAW JSON.`;
-
-    const CANDIDATE_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"];
-    let result = null;
-    let lastError = null;
-
-    for (const modelName of CANDIDATE_MODELS) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-                const model = genAI.getGenerativeModel({
-                    model: modelName,
-                    generationConfig: { responseMimeType: "application/json" },
-                    safetySettings: [
-                        { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
-                        { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
-                        { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
-                        { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
-                    ]
-                });
-
-                result = await model.generateContent([
-                    prompt,
-                    { inlineData: { data: imageBase64, mimeType: "image/jpeg" } }
-                ]);
-
-                if (result && result.response) {
-                    console.log(`[Mobile OCR SUCCESS] Parsed with ${modelName}`);
-                    break;
-                }
-            } catch (err) {
-                lastError = err;
-                console.warn(`[Mobile OCR] ${modelName} Attempt ${attempt + 1} Failed: ${err.message}`);
-
-                if (err.message.includes("GenerateRequestsPerDay") || err.message.includes("quotaValue") || err.message.includes("429")) {
-                    console.log(`[QUOTA SHIFT] Model ${modelName} hit quota. Moving to fallback model...`);
-                    break;
-                }
-
-                const delayMatch = err.message.match(/retry in (\d+(?:\.\d+)?)s/i);
-                const waitMs = delayMatch ? Math.ceil(parseFloat(delayMatch[1]) * 1000) + 1000 : 2500;
-                if (attempt < 1) {
-                    await new Promise(r => setTimeout(r, waitMs));
-                }
-            }
-        }
-        if (result) break;
-    }
-
-    if (!result) {
-        throw new HttpsError('resource-exhausted', lastError ? lastError.message : 'AI model quota exceeded');
+        throw new HttpsError("invalid-argument", "Missing image base64 data");
     }
 
     try {
-        let outputText = result.response.text();
-        outputText = outputText.replace(/`{3}[a-zA-Z]*\n?/gi, '').replace(/`{3}\n?/g, '').trim();
-        const parsed = JSON.parse(outputText);
+        const parsed = await extractPassportWithGemini(
+            geminiApiKey.value(),
+            imageBase64,
+            data.mimeType || "image/jpeg",
+            { maxAttemptsPerModel: 1, timeoutMs: 15000 }
+        );
+
+        if (!parsed.firstName && !parsed.lastName && !parsed.passportNumber) {
+            throw new HttpsError("failed-precondition", "Could not read passport text from photo.");
+        }
+
         return { ok: true, data: parsed };
-    } catch (parseErr) {
-        console.error("JSON parse error:", parseErr);
-        throw new HttpsError('internal', 'Failed to parse AI extraction output');
+    } catch (err) {
+        if (err instanceof HttpsError) throw err;
+        const msg = String(err?.message || "Passport OCR failed");
+        console.error("[Mobile OCR Fatal Error]:", msg);
+        if (/API_KEY_INVALID|PERMISSION_DENIED|\b403\b|missing or empty/i.test(msg)) {
+            throw new HttpsError("failed-precondition", msg);
+        }
+        if (/RESOURCE_EXHAUSTED|quota|\b429\b/i.test(msg)) {
+            throw new HttpsError("resource-exhausted", msg);
+        }
+        if (/timed out/i.test(msg)) {
+            throw new HttpsError("deadline-exceeded", msg);
+        }
+        throw new HttpsError("internal", msg);
     }
 });

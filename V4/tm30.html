@@ -202,6 +202,10 @@
                 <button type="button" onclick="window.closeEditModal()" class="text-slate-400 hover:text-white cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
             </div>
             <div class="p-4 overflow-y-auto flex-1">
+                <div id="edit-photo-wrap" class="hidden mb-3 bg-slate-900 rounded-lg border border-slate-300 overflow-hidden">
+                    <div id="edit-ocr-error-banner" class="hidden bg-red-600 text-white text-[10px] font-black uppercase px-2.5 py-1.5 tracking-wide"></div>
+                    <img id="edit-photo-img" src="" alt="Passport Photo" class="w-full max-h-48 object-contain mx-auto">
+                </div>
                 <input type="hidden" id="edit-doc-id">
                 <div class="grid grid-cols-2 gap-3 text-xs">
                     <div class="col-span-2">
@@ -740,15 +744,23 @@
                 tr.className = "border-b border-slate-200 hover:bg-slate-50 transition-colors text-slate-700 text-xs";
                 tr.id = `row-${guest.id}`;
 
+                const photoSrc = guest.photoUrl || (guest.photoBase64 ? `data:image/jpeg;base64,${guest.photoBase64}` : '');
+                const isBlankOcr = !guest.firstName && !guest.lastName && !guest.passportNumber;
+                const photoBtn = photoSrc
+                    ? `<button type="button" onclick="window.openEditModalById('${guest.id}')" class="text-indigo-500 hover:text-indigo-700 transition-colors cursor-pointer" title="View Passport Photo"><i data-lucide="image" class="w-3.5 h-3.5"></i></button>`
+                    : '';
+
                 const actsColumn = viewMode === 'history'
                     ? `<td class="py-1 px-2 border-r border-slate-200 text-center">
                         <div class="flex gap-2 items-center justify-center">
                             <span class="text-[9px] bg-slate-200 text-slate-500 px-1 py-0.5 rounded font-black mt-0.5">FILED</span>
+                            ${photoBtn}
                             <button type="button" id="del-${guest.id}" onclick="window.deleteGuest('${guest.id}')" class="text-slate-400 hover:text-red-500 transition-colors cursor-pointer" title="Delete"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>
                         </div>
                        </td>`
                     : `<td class="py-1 px-2 border-r border-slate-200 text-center">
                         <div class="flex gap-2 items-center justify-center">
+                            ${photoBtn}
                             <button type="button" onclick="window.openEditModalById('${guest.id}')" class="text-slate-400 hover:text-blue-500 transition-colors cursor-pointer" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                             <button type="button" id="del-${guest.id}" onclick="window.deleteGuest('${guest.id}')" class="text-slate-400 hover:text-red-500 transition-colors cursor-pointer" title="Delete"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>
                         </div>
@@ -766,7 +778,9 @@
                            (b.lastName && guest.lastName && b.lastName.toUpperCase() === guest.lastName.toUpperCase() && b.firstName && guest.firstName && b.firstName.toUpperCase().includes(guest.firstName.toUpperCase()));
                 });
 
-                if (matched) {
+                if (guest.ocrFailed || isBlankOcr) {
+                    pmsBadge = `<button type="button" onclick="window.openEditModalById('${guest.id}')" class="bg-red-100 text-red-700 border border-red-300 text-[9px] px-1.5 py-0.5 rounded uppercase font-black cursor-pointer hover:bg-red-200" title="${(guest.ocrError || 'OCR failed — click to view photo & edit').replace(/"/g, '&quot;')}">OCR FAILED</button>`;
+                } else if (matched) {
                     const roomLabel = (matched.rooms?.length ? matched.rooms.filter(Boolean).join(',') : (matched.room || 'PMS')) || 'PMS';
                     pmsBadge = `<span class="bg-emerald-100 text-emerald-700 border border-emerald-300 text-[9px] px-1.5 py-0.5 rounded uppercase font-black tracking-wide">&#10003; ${roomLabel}</span>`;
                 } else if (guest.roomNumber) {
@@ -781,7 +795,7 @@
                     </td>
                     ${actsColumn}
                     <td class="py-1 px-2 border-r border-slate-200 font-black text-blue-600 hover:bg-blue-50 cursor-pointer transition-colors" onclick="window.copyText('${displayProp}', 'Property copied')">${displayProp}</td>
-                    <td class="py-1 px-2 border-r border-slate-200 font-bold hover:bg-slate-100 cursor-pointer transition-colors" onclick="window.copyText('${(guest.firstName || '').replace(/'/g, "\\'")}', 'First Name copied')">${guest.firstName || ''}</td>
+                    <td class="py-1 px-2 border-r border-slate-200 font-bold hover:bg-slate-100 cursor-pointer transition-colors" onclick="window.copyText('${(guest.firstName || '').replace(/'/g, "\\'")}', 'First Name copied')">${guest.firstName || (isBlankOcr ? '<span class="text-red-500 italic font-semibold">(OCR Blank)</span>' : '')}</td>
                     <td class="py-1 px-2 border-r border-slate-200 font-bold hover:bg-slate-100 cursor-pointer transition-colors" onclick="window.copyText('${(guest.middleName || '').replace(/'/g, "\\'")}', 'Middle Name copied')">${guest.middleName || ''}</td>
                     <td class="py-1 px-2 border-r border-slate-200 font-bold hover:bg-slate-100 cursor-pointer transition-colors" onclick="window.copyText('${(guest.lastName || '').replace(/'/g, "\\'")}', 'Last Name copied')">${guest.lastName || ''}</td>
                     <td class="py-1 px-2 border-r border-slate-200 font-black text-center hover:bg-slate-100 cursor-pointer transition-colors" onclick="window.copyText('${guest.gender || ''}', 'Gender copied')">${guest.gender || ''}</td>
@@ -949,6 +963,29 @@
         window.openEditModalById = (id) => {
             const guest = currentSubmissionsList.find(g => g.id === id) || historyList.find(g => g.id === id);
             if (!guest) return;
+            const photoWrap = document.getElementById('edit-photo-wrap');
+            const photoImg = document.getElementById('edit-photo-img');
+            const errBanner = document.getElementById('edit-ocr-error-banner');
+            const photoSrc = guest.photoUrl || (guest.photoBase64 ? `data:image/jpeg;base64,${guest.photoBase64}` : '');
+            if (photoWrap && photoImg) {
+                if (photoSrc) {
+                    photoImg.src = photoSrc;
+                    photoWrap.classList.remove('hidden');
+                } else {
+                    photoImg.src = '';
+                    photoWrap.classList.add('hidden');
+                }
+            }
+            if (errBanner) {
+                if (guest.ocrError) {
+                    errBanner.textContent = `OCR Issue: ${guest.ocrError}`;
+                    errBanner.classList.remove('hidden');
+                } else {
+                    errBanner.textContent = '';
+                    errBanner.classList.add('hidden');
+                }
+            }
+
             document.getElementById('edit-doc-id').value = guest.id;
             const propSel = document.getElementById('edit-property');
             const canonProp = toCanonicalPropId(guest.property);
@@ -988,7 +1025,9 @@
                     dobDay: document.getElementById('edit-day').value.trim(),
                     dobMonth: document.getElementById('edit-month').value.trim(),
                     dobYear: document.getElementById('edit-year').value.trim(),
-                    gender: document.getElementById('edit-gender').value.toUpperCase().trim()
+                    gender: document.getElementById('edit-gender').value.toUpperCase().trim(),
+                    ocrFailed: false,
+                    ocrError: ""
                 });
                 window.closeEditModal();
                 showToast("Saved", "Guest updated.", "success");

@@ -1,5 +1,6 @@
 {
   "name": "Wild & Wandering PMS",
   "description": "Property Management & Channel System for Wild & Wandering",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
