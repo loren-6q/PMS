@@ -160,6 +160,7 @@
                         </button>
                     </div>
                 </div>
+                <div id="single-ocr-error" class="hidden bg-red-950/80 border border-red-500/60 text-red-200 text-[11px] font-bold rounded-xl px-3 py-2 break-words"></div>
 
                 <div class="grid grid-cols-2 gap-2 text-xs">
                     <div>
@@ -965,6 +966,7 @@
         window.retakePhoto = () => {
             if (timerInterval) clearInterval(timerInterval);
             document.getElementById('review-card')?.classList.add('hidden');
+            document.getElementById('single-ocr-error')?.classList.add('hidden');
             document.getElementById('preview-state')?.classList.add('hidden');
             document.getElementById('empty-state')?.classList.remove('hidden');
             const cam = document.getElementById('camera-input');
@@ -1006,9 +1008,15 @@
                 if (window.lucide) window.lucide.createIcons();
 
                 const hasData = !!(guestData.firstName || guestData.lastName || guestData.passportNumber);
+                const errBanner = document.getElementById('single-ocr-error');
                 if (!hasData) {
+                    if (errBanner) {
+                        errBanner.innerText = "Could not read passport text. Retake clearly, tap Retry AI, or enter manually.";
+                        errBanner.classList.remove('hidden');
+                    }
                     showToast("Blank OCR Result", "Could not read passport text. Retake clearly or enter manually.", "error");
                 } else {
+                    errBanner?.classList.add('hidden');
                     showToast("Extracted!", "Review details and push to queue.", "success");
                 }
             } catch (err) {
@@ -1018,7 +1026,13 @@
                 populateReviewCard({});
                 reviewCard.classList.remove('hidden');
                 if (window.lucide) window.lucide.createIcons();
-                showToast("Extraction Issue", formatOcrError(err), "error");
+                const errText = formatOcrError(err);
+                const errBanner = document.getElementById('single-ocr-error');
+                if (errBanner) {
+                    errBanner.innerText = errText;
+                    errBanner.classList.remove('hidden');
+                }
+                showToast("Extraction Issue", errText, "error");
             }
         }
 

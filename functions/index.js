@@ -789,11 +789,10 @@ const PASSPORT_OCR_SCHEMA = {
         dobDay: { type: Type.STRING },
         dobMonth: { type: Type.STRING },
         dobYear: { type: Type.STRING }
-    },
-    required: ["firstName", "lastName", "passportNumber", "nationality", "gender", "dobDay", "dobMonth", "dobYear"]
+    }
 };
 
-const PASSPORT_OCR_MODELS = ["gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash"];
+const PASSPORT_OCR_MODELS = ["gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
 function parsePassportJsonResponse(rawText) {
     const cleaned = String(rawText || "")
@@ -827,16 +826,19 @@ function parsePassportJsonResponse(rawText) {
     };
 }
 
-function withTimeout(promise, ms, label) {
+function withTimeout(promise, ms, label, controller) {
     let timer;
     const timeoutPromise = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+        timer = setTimeout(() => {
+            try { if (controller) controller.abort(); } catch (_) {}
+            reject(new Error(`${label} timed out after ${ms}ms`));
+        }, ms);
     });
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
 async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeType = "image/jpeg", options = {}) {
-    const { maxAttemptsPerModel = 2, timeoutMs = 20000 } = options;
+    const { maxAttemptsPerModel = 2, timeoutMs = 15000 } = options;
     const key = sanitizeSecret(geminiKey);
     if (!key) {
         throw new Error("GEMINI_API_KEY secret is missing or empty.");
@@ -862,16 +864,21 @@ async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeT
         }
     });
 
+    const attemptErrors = [];
     let lastError = null;
     for (const modelName of PASSPORT_OCR_MODELS) {
         for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
+            const controller = new AbortController();
             try {
                 const config = {
                     responseMimeType: "application/json",
-                    responseSchema: PASSPORT_OCR_SCHEMA
+                    responseSchema: PASSPORT_OCR_SCHEMA,
+                    abortSignal: controller.signal
                 };
                 if (modelName === "gemini-4-hydrogen") {
                     config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+                } else if (modelName === "gemini-2.5-flash") {
+                    config.thinkingConfig = { thinkingBudget: 0 };
                 }
 
                 const response = await withTimeout(
@@ -886,7 +893,8 @@ async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeT
                         config
                     }),
                     timeoutMs,
-                    modelName
+                    modelName,
+                    controller
                 );
 
                 const rawText = response && typeof response.text === "string" ? response.text : "";
@@ -895,20 +903,22 @@ async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeT
                     return parsePassportJsonResponse(rawText);
                 }
                 lastError = new Error(`Empty response from ${modelName}`);
+                attemptErrors.push(`${modelName}: Empty response`);
             } catch (err) {
                 lastError = err;
                 const msg = String(err?.message || err || "");
                 console.warn(`[OCR ATTEMPT FAILED] (${modelName} attempt ${attempt + 1}): ${msg}`);
+                attemptErrors.push(`${modelName}: ${msg.slice(0, 140)}`);
 
                 if (/API_KEY_INVALID|PERMISSION_DENIED|\b403\b/i.test(msg)) {
                     throw err;
                 }
-                if (/NOT_FOUND|not found|is not supported|\b404\b|GenerateRequestsPerDay|quotaValue|RESOURCE_EXHAUSTED|\b429\b|timed out/i.test(msg)) {
+                if (/NOT_FOUND|not found|is not supported|\b404\b|GenerateRequestsPerDay|quotaValue|RESOURCE_EXHAUSTED|\b429\b|timed out|abort/i.test(msg)) {
                     break;
                 }
 
                 const delayMatch = msg.match(/retry in (\d+(?:\.\d+)?)s/i);
-                const waitMs = delayMatch ? Math.ceil(parseFloat(delayMatch[1]) * 1000) + 1000 : 1500;
+                const waitMs = delayMatch ? Math.ceil(parseFloat(delayMatch[1]) * 1000) + 1000 : 1200;
                 if (attempt < maxAttemptsPerModel - 1) {
                     await new Promise(r => setTimeout(r, waitMs));
                 }
@@ -916,6 +926,9 @@ async function extractPassportWithGemini(geminiKey, rawImageBase64, defaultMimeT
         }
     }
 
+    if (attemptErrors.length > 0) {
+        throw new Error(attemptErrors.join(" | "));
+    }
     throw lastError || new Error("Passport OCR service unavailable");
 }
 
@@ -1899,7 +1912,7 @@ exports.parsePassportScan = onCall({
             geminiApiKey.value(),
             imageBase64,
             data.mimeType || "image/jpeg",
-            { maxAttemptsPerModel: 1, timeoutMs: 15000 }
+            { maxAttemptsPerModel: 1, timeoutMs: 12000 }
         );
 
         if (!parsed.firstName && !parsed.lastName && !parsed.passportNumber) {
