@@ -132,6 +132,7 @@ export async function loadPropertyData(propId) {
             updateLogoPreview('banner', data.bannerUrl);
             updateLogoPreview('icon', data.iconUrl);
 
+            window.previousCompiledRooms = Array.isArray(data.rooms) ? data.rooms : [];
             window.roomDefinitions = Array.isArray(data.roomDefinitions) ? data.roomDefinitions : [];
             window.paymentMethods = normalizePaymentMethods(Array.isArray(data.payments) ? data.payments : []);
             window.addonsList = Array.isArray(data.addons) && data.addons.length > 0 ? data.addons : null;

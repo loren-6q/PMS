@@ -7,7 +7,7 @@ import { mNames } from './pms-calendar-tape.js';
 import { SVGS, renderReservationBar } from './pms-calendar-bars.js';
 import { STATUS_CYCLE, isOccupyingBooking } from '../core/occupancy.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId } from '../core/properties.js';
+import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName, matchesRoom as canonicalMatchesRoom } from '../core/properties.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -143,9 +143,20 @@ export const classifyRoomForCalendar = r => {
     return { isDorm, baseRoom };
 };
 
-export const formatBedDisplayLabel = id => {
-    if (!id) return '';
-    const str = String(id).trim();
+export const formatBedDisplayLabel = rOrId => {
+    if (!rOrId) return '';
+    if (typeof rOrId === 'object') {
+        if (rOrId.bedLabel) return String(rOrId.bedLabel).trim();
+        if (rOrId.bedNumber !== undefined && rOrId.bedNumber !== null) {
+            return `№ ${String(rOrId.bedNumber).padStart(2, '0')}`;
+        }
+        return formatBedDisplayLabel(rOrId.name || rOrId.id || '');
+    }
+    const hr = resolveHotelRoom(rOrId, getHotelRooms());
+    if (hr && (hr.bedLabel || (hr.bedNumber !== undefined && hr.bedNumber !== null))) {
+        return hr.bedLabel || `№ ${String(hr.bedNumber).padStart(2, '0')}`;
+    }
+    const str = String(rOrId).trim();
     if (str.includes('№')) {
         const numPart = str.split('№')[1].trim();
         return `№ ${numPart}`;
@@ -157,15 +168,7 @@ export const formatBedDisplayLabel = id => {
     return str;
 };
 
-export const matchesRoom = (assignedRoom, targetRoomId) => {
-    if (!assignedRoom || !targetRoomId) return false;
-    const strA = String(assignedRoom).trim().toUpperCase();
-    const strB = String(targetRoomId).trim().toUpperCase();
-    if (strA === strB) return true;
-    const cleanA = strA.replace(/[№#\-_:\s]/g, '');
-    const cleanB = strB.replace(/[№#\-_:\s]/g, '');
-    return cleanA === cleanB;
-};
+export const matchesRoom = (assignedRoom, targetRoomId) => canonicalMatchesRoom(assignedRoom, targetRoomId, getHotelRooms());
 
 // --------------------------------------------------------------------------
 // 3. MASTER CALENDAR ASSEMBLY & TIMELINE GRID RENDERER
@@ -364,7 +367,7 @@ export const render = () => {
                     isRoom: true,
                     isBed: true,
                     id: r.id,
-                    displayId: formatBedDisplayLabel(r.id),
+                    displayId: formatBedDisplayLabel(r),
                     type: catName,
                     bed: r.bed || r.bunk || '',
                     floor: '',
@@ -377,7 +380,7 @@ export const render = () => {
                     isRoom: true,
                     isPrivate: true,
                     id: r.id,
-                    displayId: r.name || r.id,
+                    displayId: getRoomDisplayName(r, hotelRooms) || r.name || r.id,
                     type: catName,
                     bed: r.bed || r.bunk || '',
                     floor: r.floor,
@@ -400,7 +403,7 @@ export const render = () => {
                 isRoom: true,
                 isArchived: true,
                 id: r.id,
-                displayId: `[CLOSED] ${r.id}`,
+                displayId: `[CLOSED] ${getRoomDisplayName(r, hotelRooms) || r.id}`,
                 type: r.type,
                 bed: r.bed || '',
                 floor: r.floor,

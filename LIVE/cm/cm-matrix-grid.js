@@ -7,7 +7,7 @@ import { parseYMD, getLocalYMD, mNames } from '../core/dates.js';
 import { roundCurrency } from '../core/money.js';
 import { isOccupyingBooking, getRestrictionBadgeHtml } from '../core/occupancy.js';
 import { CHANNELS, resolveChannelCode, isEventRatePlan } from '../core/channels.js';
-import { getClassifiedRooms } from '../core/properties.js';
+import { getClassifiedRooms, getRoomDisplayName } from '../core/properties.js';
 import { rippleDay, applyMath, computeDynamicPlanRate, getNearestEvent } from './cm-ripple.js';
 
 const SOURCE_RATE_KEYS = ['def', 'direct', 'ota', 'ghost'];
@@ -290,13 +290,22 @@ export function calculateLiveInventory() {
     const totalRoomsByType = window.totalRoomsByType || {};
 
     const roomLookup = new Map();
+    const regKey = (key, cat) => {
+        if (!key) return;
+        const up = String(key).trim().toUpperCase();
+        if (up && !roomLookup.has(up)) roomLookup.set(up, cat);
+        const cl = cleanBedId(up);
+        if (cl && !roomLookup.has(cl)) roomLookup.set(cl, cat);
+    };
     (window.hotelRooms || []).forEach(hr => {
         if (!hr || !hr.id) return;
         const cat = hr.category || hr.type;
-        if (cat) {
-            roomLookup.set(String(hr.id).trim().toUpperCase(), cat);
-            roomLookup.set(cleanBedId(hr.id), cat);
-        }
+        if (!cat) return;
+        regKey(hr.id, cat);
+        regKey(hr.name, cat);
+        regKey(getRoomDisplayName(hr, window.hotelRooms || []), cat);
+        if (Array.isArray(hr.aliases)) hr.aliases.forEach(a => regKey(a, cat));
+        if (Array.isArray(hr.legacyIds)) hr.legacyIds.forEach(a => regKey(a, cat));
     });
 
     const todayMs = parseYMD(getLocalYMD(new Date()));

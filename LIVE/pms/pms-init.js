@@ -5,7 +5,7 @@
 
 import { mountNav } from '../core/nav.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId, toDisplayPropKey } from '../core/properties.js';
+import { toCanonicalPropId, toDisplayPropKey, resolveCanonicalRoomId, resolveHotelRoom, getRoomDisplayName, matchesRoom, tokenizeRoom, tokensMatch } from '../core/properties.js';
 import { getPaid, getDue } from '../core/money.js';
 import { normalizePaymentMethods } from '../setup/setup-profile.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -89,37 +89,9 @@ window.updateFavicon = (iconUrl) => {
 
 export const getRooms = s => (s?.rooms?.length ? s.rooms : (s?.room ? [s.room] : []));
 
-export const tokenizeRoom = str => {
-    if (!str) return [];
-    return (String(str).toUpperCase().replace(/^ROOM\s+/, '').match(/[A-Z]+|\d+/g) || []).map(t => {
-        const n = parseInt(t, 10);
-        return isNaN(n) ? t : n;
-    });
-};
+export { tokenizeRoom, tokensMatch };
 
-export const tokensMatch = (t1, t2) => {
-    if (!t1.length || !t2.length || t1.length !== t2.length) return false;
-    return t1.every((v, i) => v === t2[i]);
-};
-
-export const dbToUiRoom = rid => {
-    if (!rid) return rid;
-    const nid = String(rid).toUpperCase().trim();
-    const exactMatch = hotelRooms.find(r => r.id === nid || r.id === rid || String(r.id).toUpperCase() === nid);
-    if (exactMatch) return exactMatch.id;
-
-    const cleanRid = nid.replace(/[№#\-_:\s]/g, '');
-    const cleanMatch = hotelRooms.find(r => String(r.id).toUpperCase().replace(/[№#\-_:\s]/g, '') === cleanRid);
-    if (cleanMatch) return cleanMatch.id;
-
-    const targetTokens = tokenizeRoom(rid);
-    if (targetTokens.length > 0) {
-        const tokenMatch = hotelRooms.find(r => tokensMatch(tokenizeRoom(r.id), targetTokens));
-        if (tokenMatch) return tokenMatch.id;
-    }
-
-    return rid;
-};
+export const dbToUiRoom = rid => resolveCanonicalRoomId(rid, hotelRooms);
 
 export const uiToDbRoom = rid => dbToUiRoom(rid);
 
@@ -172,7 +144,8 @@ window.generateAuditDiff = (oldRec, newRec) => {
     if (oldRec.status !== newRec.status) changes.push(`Status: ${oldRec.status} -> ${newRec.status}`);
     if (oldRec.checkIn !== newRec.checkIn) changes.push(`In: ${oldRec.checkIn} -> ${newRec.checkIn}`);
     if (oldRec.checkOut !== newRec.checkOut) changes.push(`Out: ${oldRec.checkOut} -> ${newRec.checkOut}`);
-    if (oldRec.rooms?.join(',') !== newRec.rooms?.join(',')) changes.push(`Rooms: ${oldRec.rooms?.join(',')} -> ${newRec.rooms?.join(',')}`);
+    const fmtRooms = list => (list || []).filter(Boolean).map(r => getRoomDisplayName(r, hotelRooms)).join(',');
+    if ((oldRec.rooms || []).join(',') !== (newRec.rooms || []).join(',')) changes.push(`Rooms: ${fmtRooms(oldRec.rooms)} -> ${fmtRooms(newRec.rooms)}`);
     if (oldRec.totalPrice != newRec.totalPrice) changes.push(`Price: ${oldRec.totalPrice} -> ${newRec.totalPrice}`);
     if ((oldRec.payments || []).length !== (newRec.payments || []).length) changes.push(`Payments: ${(oldRec.payments || []).length} -> ${(newRec.payments || []).length}`);
     if ((oldRec.extraCharges || []).length !== (newRec.extraCharges || []).length) changes.push(`Charges: ${(oldRec.extraCharges || []).length} -> ${(newRec.extraCharges || []).length}`);
@@ -214,7 +187,7 @@ window.triggerAutoSync = async (overrideIn = null, overrideOut = null, roomTypes
                 const bType = $('booked-type')?.value;
                 const types = new Set();
                 rL.forEach(rid => {
-                    const hr = hotelRooms.find(r => r.id === rid || r.id === uiToDbRoom(rid) || r.id === dbToUiRoom(rid));
+                    const hr = resolveHotelRoom(rid, hotelRooms);
                     if (hr && hr.type) types.add(hr.type);
                 });
                 if (bType) types.add(bType);
@@ -663,16 +636,17 @@ export const init = async () => {
 
                     if (needsOccCheck && isOcc) {
                         if (window.customAlert) {
+                            const rDisplay = getRoomDisplayName(rId, hotelRooms) || rId;
                             window.customAlert(
                                 "Room Occupied",
-                                `Room ${rId} is already occupied during ${cI} → ${cO}.\n\nPlease pick an open room or use Swap (↔) to rearrange rooms.`
+                                `Room ${rDisplay} is already occupied during ${cI} → ${cO}.\n\nPlease pick an open room or use Swap (↔) to rearrange rooms.`
                             );
                         }
                         return;
                     }
 
                     const curSelects = Array.from($$('.assigned-room-select'));
-                    const alreadySelected = curSelects.some(s => s.value && (window.matchesRoom ? window.matchesRoom(s.value, rId) : s.value === rId));
+                    const alreadySelected = curSelects.some(s => s.value && matchesRoom(s.value, rId, hotelRooms));
                     if (!alreadySelected) {
                         const emptySelect = curSelects.find(s => !s.value);
                         if (emptySelect) emptySelect.value = rId;

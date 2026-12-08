@@ -7,6 +7,7 @@ import { getDayIndex } from './pms-calendar-tape.js';
 import { applyStatusStyle } from '../core/occupancy.js';
 import { parseYMD } from '../core/dates.js';
 import { getDue } from '../core/money.js';
+import { getRoomDisplayName } from '../core/properties.js';
 
 // --- DOM Selector Helpers ---
 const $$ = s => document.querySelectorAll(s);
@@ -130,7 +131,7 @@ export const renderReservationBar = (s, dShow, todayStr, yStr, searchTerm, tt) =
         ? `<span class="text-fuchsia-300 font-black">Overpaid: ฿${Math.abs(due).toFixed(2)}</span>`
         : `<span class="${owes ? 'text-red-400' : 'text-green-400'}">Due: ฿${due.toFixed(2)} ${s.badCC ? '(*BAD CC*)' : ''}</span>`;
 
-    let ttHtml = `<div class="font-black text-[15px] text-blue-300 leading-tight mb-1">${s.firstName || ''} ${s.lastName || ''}</div><div>Total: ฿${Number(s.totalPrice || 0).toFixed(2)} | ${dueLabel}</div><div class="text-slate-300 mt-1">${s.checkIn ? s.checkIn.substr(5) : ''} → ${s.checkOut ? s.checkOut.substr(5) : ''} (${s.pax} PAX)</div><div class="text-slate-300 mt-0.5">Rooms: ${getRooms(s).filter(Boolean).join(', ') || 'Unassigned'}</div>`;
+    let ttHtml = `<div class="font-black text-[15px] text-blue-300 leading-tight mb-1">${s.firstName || ''} ${s.lastName || ''}</div><div>Total: ฿${Number(s.totalPrice || 0).toFixed(2)} | ${dueLabel}</div><div class="text-slate-300 mt-1">${s.checkIn ? s.checkIn.substr(5) : ''} → ${s.checkOut ? s.checkOut.substr(5) : ''} (${s.pax} PAX)</div><div class="text-slate-300 mt-0.5">Rooms: ${getRooms(s).filter(Boolean).map(r => getRoomDisplayName(r)).join(', ') || 'Unassigned'}</div>`;
     if (s.bookedType) ttHtml += `<div class="text-slate-300 mt-0.5">Booked: ${s.bookedType}</div>`;
     ttHtml += `<div class="text-slate-300 mt-0.5">Src: ${(s.source || 'other').toUpperCase()}</div>`;
     if (tags.length > 0) ttHtml += `<div class="mt-1 pt-1 border-t border-slate-600 text-yellow-200 text-[10px] uppercase font-bold max-w-[200px] leading-tight">${tags.join(' • ')}</div>`;

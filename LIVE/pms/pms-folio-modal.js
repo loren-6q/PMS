@@ -5,7 +5,7 @@
 
 import { STATUS_CYCLE, isOccupyingBooking } from '../core/occupancy.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId, toDisplayPropKey } from '../core/properties.js';
+import { toCanonicalPropId, toDisplayPropKey, resolveHotelRoom, getRoomDisplayName, matchesRoom } from '../core/properties.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -241,7 +241,7 @@ export const renderItineraryStripe = s => {
 
     legs.forEach((leg, idx) => {
         const isCurrent = leg.id === s.id;
-        const rList = getRooms(leg).filter(Boolean);
+        const rList = getRooms(leg).filter(Boolean).map(rid => getRoomDisplayName(rid, getHotelRooms()) || rid);
         const rStr = rList.join(',') || 'Unassigned';
         const dateStr = formatCompactDate(leg.checkIn, leg.checkOut);
 
@@ -353,9 +353,9 @@ export const isRoomOccupied = (roomId, occSet) => {
     if (!roomId || !occSet || occSet.size === 0) return false;
     const upper = String(roomId).trim().toUpperCase();
     if (occSet.has(upper)) return true;
-    const norm = upper.replace(/[№#\-_:\s]/g, '');
+    const hotelRooms = getHotelRooms();
     for (const occRoom of occSet) {
-        if (window.matchesRoom ? window.matchesRoom(occRoom, roomId) : String(occRoom).trim().toUpperCase().replace(/[№#\-_:\s]/g, '') === norm) {
+        if (matchesRoom(occRoom, roomId, hotelRooms)) {
             return true;
         }
     }
@@ -468,7 +468,8 @@ export function addRoomSelect(val = "", isManualAdd = false) {
         const opt = document.createElement('option');
         opt.value = r.id;
         const bunkArrow = (r.bunk === 'top' || r.bed === 'top') ? ' ↑' : ((r.bunk === 'bottom' || r.bunk === 'bot' || r.bed === 'bottom' || r.bed === 'bot') ? ' ↓' : '');
-        opt.innerText = isDorm ? `    ${r.id}${bunkArrow}` : `${r.id}${bunkArrow}`;
+        const displayLabel = getRoomDisplayName(r, getHotelRooms()) || r.name || r.id;
+        opt.innerText = isDorm ? `    ${displayLabel}${bunkArrow}` : `${displayLabel}${bunkArrow}`;
         og.appendChild(opt);
     });
 
@@ -480,10 +481,14 @@ export function addRoomSelect(val = "", isManualAdd = false) {
         if (blockedForNew) {
             sel.value = "";
         } else {
-            const valUpper = String(val).trim().toUpperCase();
+            const hotelRooms = getHotelRooms();
+            const resolvedRoom = resolveHotelRoom(val, hotelRooms);
+            const targetVal = resolvedRoom ? resolvedRoom.id : val;
+            const valUpper = String(targetVal).trim().toUpperCase();
             const valClean = valUpper.replace(/[№#\-_:\s]/g, '');
             const existingOpt = Array.from(sel.options).find(o => {
                 if (!o.value) return false;
+                if (resolvedRoom && o.value === resolvedRoom.id) return true;
                 const optUpper = String(o.value).trim().toUpperCase();
                 return optUpper === valUpper || optUpper.replace(/[№#\-_:\s]/g, '') === valClean;
             });
@@ -491,10 +496,12 @@ export function addRoomSelect(val = "", isManualAdd = false) {
                 sel.value = existingOpt.value;
             } else {
                 const legacyOpt = document.createElement('option');
-                legacyOpt.value = val;
-                legacyOpt.innerText = `⚠️ ${val} (Historical / Preserved)`;
+                legacyOpt.value = targetVal;
+                legacyOpt.innerText = resolvedRoom?.inactive
+                    ? `[CLOSED] ${getRoomDisplayName(resolvedRoom, hotelRooms)}`
+                    : `⚠️ ${getRoomDisplayName(val, hotelRooms) || val} (Historical / Preserved)`;
                 sel.appendChild(legacyOpt);
-                sel.value = val;
+                sel.value = targetVal;
             }
         }
     } else {

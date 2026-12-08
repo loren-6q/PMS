@@ -5,7 +5,7 @@
 
 import { parseYMD, getLocalYMD, getNearestEvent } from '../core/dates.js';
 import { roundCurrency, formatCurrency, getCurrencySymbol } from '../core/money.js';
-import { resolveRoomCategory } from '../core/properties.js';
+import { resolveRoomCategory, resolveHotelRoom } from '../core/properties.js';
 import { getCmStayQuote } from '../cm/cm-ripple.js';
 import { functions } from '../core/config.js';
 import { customAlert, showToast } from '../core/ui-dialogs.js';
@@ -329,7 +329,7 @@ function resolveExtensionCategories() {
 
     if (assignedRooms.length > 0) {
         return assignedRooms.map(rid => {
-            const hr = hotelRooms.find(r => r.id === rid || String(r.id).toUpperCase() === rid.toUpperCase());
+            const hr = resolveHotelRoom(rid, hotelRooms);
             const rawCat = hr?.category || hr?.type || $('booked-type')?.value || '';
             return resolveRoomCategory(rawCat, allRoomTypes) || rawCat || allRoomTypes[0] || '';
         }).filter(Boolean);

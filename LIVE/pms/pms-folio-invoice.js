@@ -4,7 +4,7 @@
 // ==========================================================================
 
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId } from '../core/properties.js';
+import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName } from '../core/properties.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -66,11 +66,11 @@ export const generateGuestInvoice = () => {
 
     const hotelRooms = window.hotelRooms || [];
     const rList = (booking.rooms && booking.rooms.length > 0) ? booking.rooms : [booking.room].filter(Boolean);
-    const roomListStr = rList.length > 0 ? rList.join(', ') : (booking.room || 'Room / Bed Assigned');
+    const roomListStr = rList.length > 0 ? rList.map(rid => getRoomDisplayName(rid, hotelRooms)).join(', ') : (booking.room || 'Room / Bed Assigned');
 
     const resolvedTypes = [];
     rList.forEach(rid => {
-        const hr = hotelRooms.find(r => r.id === rid || (window.uiToDbRoom && r.id === window.uiToDbRoom(rid)) || (window.dbToUiRoom && r.id === window.dbToUiRoom(rid)));
+        const hr = resolveHotelRoom(rid, hotelRooms);
         const cat = hr ? (hr.type || hr.category) : null;
         if (cat && !resolvedTypes.includes(cat)) resolvedTypes.push(cat);
     });

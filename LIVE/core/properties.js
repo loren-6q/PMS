@@ -107,6 +107,168 @@ export function switchProperty(targetPropId) {
 }
 
 /**
+ * Formats a canonical dorm bed display label: [Parent Room] № [01..NN].
+ */
+export function formatDormBedName(parentRoomName, bedNumber) {
+    const cleanParent = String(parentRoomName || 'Dorm').trim();
+    const paddedNum = String(bedNumber).padStart(2, '0');
+    return `${cleanParent} № ${paddedNum}`;
+}
+
+export function tokenizeRoom(str) {
+    if (!str) return [];
+    return (String(str).toUpperCase().replace(/^ROOM\s+/, '').match(/[A-Z]+|\d+/g) || []).map(t => {
+        const n = parseInt(t, 10);
+        return isNaN(n) ? t : n;
+    });
+}
+
+export function tokensMatch(t1, t2) {
+    if (!t1.length || !t2.length || t1.length !== t2.length) return false;
+    return t1.every((v, i) => v === t2[i]);
+}
+
+const isOpaqueGeneratedRoomId = str => /^(RM|BED)_/i.test(String(str || '').trim());
+const stripRoomPunct = str => String(str || '').trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+
+export function isDormRoomObj(hr) {
+    if (!hr || typeof hr !== 'object') return false;
+    const cat = String(hr.category || hr.type || '').toLowerCase();
+    const bunk = String(hr.bunk || hr.bed || '').toLowerCase();
+    const isPrivate = bunk.includes('private') || cat.includes('private') || hr.rule === 'private' || hr.isDorm === false;
+    if (isPrivate) return false;
+    return hr.isDorm === true ||
+        (hr.rule && hr.rule !== 'private') ||
+        cat.includes('dorm') ||
+        bunk.includes('top') ||
+        bunk.includes('bottom') ||
+        bunk.includes('bot') ||
+        (Boolean(hr.parentRoom) && hr.parentRoom !== hr.id);
+}
+
+function formatResolvedRoomName(hr) {
+    if (!hr || typeof hr !== 'object') return '';
+    if (isDormRoomObj(hr)) {
+        if (hr.parentRoom && hr.bedNumber !== undefined && hr.bedNumber !== null) {
+            return formatDormBedName(hr.parentRoom, hr.bedNumber);
+        }
+        if (hr.name && !/\bBed\s+\d+$/i.test(hr.name)) return hr.name;
+        if (hr.parentRoom && hr.bedLabel) return `${hr.parentRoom} ${hr.bedLabel}`;
+    }
+    return hr.name || hr.id || '';
+}
+
+export function resolveHotelRoom(rid, roomsList = (window.hotelRooms || [])) {
+    if (!rid || !Array.isArray(roomsList) || roomsList.length === 0) return null;
+    const raw = String(rid).trim();
+    if (!raw) return null;
+    const upper = raw.toUpperCase();
+    const clean = stripRoomPunct(raw);
+
+    // 1. Exact primary ID match (case-sensitive, then case-insensitive)
+    const exactCs = roomsList.find(r => r && r.id === raw);
+    if (exactCs) return exactCs;
+    const exactCi = roomsList.find(r => r && String(r.id || '').trim().toUpperCase() === upper);
+    if (exactCi) return exactCi;
+
+    // 2. Punctuation-stripped primary ID match
+    if (clean) {
+        const cleanIdMatch = roomsList.find(r => r && stripRoomPunct(r.id) === clean);
+        if (cleanIdMatch) return cleanIdMatch;
+    }
+
+    // 3. Tokenized match only for legacy human-readable room IDs (never opaque rm_/bed_ IDs)
+    if (!isOpaqueGeneratedRoomId(raw)) {
+        const targetTokens = tokenizeRoom(raw);
+        if (targetTokens.length > 0) {
+            const tokenIdMatch = roomsList.find(r => r && !isOpaqueGeneratedRoomId(r.id) && tokensMatch(tokenizeRoom(r.id), targetTokens));
+            if (tokenIdMatch) return tokenIdMatch;
+        }
+    }
+
+    // 4. Current human display name match (for bookings or scans holding room display names)
+    const nameMatch = roomsList.find(r => {
+        if (!r) return false;
+        const disp = formatResolvedRoomName(r).trim().toUpperCase();
+        const nm = String(r.name || '').trim().toUpperCase();
+        return (disp && disp === upper) || (nm && nm === upper);
+    });
+    if (nameMatch) return nameMatch;
+
+    // 5. Historical alias / legacy ID match (preserved across renames)
+    const getAliases = r => [
+        ...(Array.isArray(r.aliases) ? r.aliases : []),
+        ...(Array.isArray(r.legacyIds) ? r.legacyIds : [])
+    ].filter(Boolean);
+
+    const aliasExact = roomsList.find(r => r && getAliases(r).some(a => String(a).trim().toUpperCase() === upper));
+    if (aliasExact) return aliasExact;
+
+    if (clean) {
+        const aliasClean = roomsList.find(r => r && getAliases(r).some(a => stripRoomPunct(a) === clean));
+        if (aliasClean) return aliasClean;
+
+        const nameClean = roomsList.find(r => {
+            if (!r) return false;
+            const dispClean = stripRoomPunct(formatResolvedRoomName(r));
+            const nmClean = stripRoomPunct(r.name);
+            return (dispClean && dispClean === clean) || (nmClean && nmClean === clean);
+        });
+        if (nameClean) return nameClean;
+    }
+
+    return null;
+}
+
+export function resolveCanonicalRoomId(rid, roomsList = (window.hotelRooms || [])) {
+    if (!rid) return rid;
+    const hr = resolveHotelRoom(rid, roomsList);
+    return hr ? hr.id : rid;
+}
+
+export function getRoomDisplayName(ridOrObj, roomsList = (window.hotelRooms || [])) {
+    if (!ridOrObj) return '';
+    if (typeof ridOrObj === 'object') return formatResolvedRoomName(ridOrObj);
+    const hr = resolveHotelRoom(ridOrObj, roomsList);
+    return hr ? formatResolvedRoomName(hr) : String(ridOrObj || '');
+}
+
+export function matchesRoom(assignedRoom, targetRoom, roomsList = (window.hotelRooms || [])) {
+    if (!assignedRoom || !targetRoom) return false;
+    const targetObj = typeof targetRoom === 'object' ? targetRoom : null;
+    const targetId = targetObj ? targetObj.id : targetRoom;
+    if (!targetId) return false;
+
+    const strA = String(assignedRoom).trim().toUpperCase();
+    const strB = String(targetId).trim().toUpperCase();
+    if (strA === strB) return true;
+    const cleanA = stripRoomPunct(assignedRoom);
+    const cleanB = stripRoomPunct(targetId);
+    if (cleanA && cleanB && cleanA === cleanB) return true;
+
+    if (Array.isArray(roomsList) && roomsList.length > 0) {
+        const resolvedAssigned = resolveHotelRoom(assignedRoom, roomsList);
+        const resolvedTarget = targetObj || resolveHotelRoom(targetId, roomsList) || { id: targetId };
+        if (resolvedAssigned && resolvedAssigned.id === resolvedTarget.id) return true;
+    }
+
+    if (targetObj) {
+        const aliases = [
+            targetObj.name,
+            formatResolvedRoomName(targetObj),
+            ...(Array.isArray(targetObj.aliases) ? targetObj.aliases : []),
+            ...(Array.isArray(targetObj.legacyIds) ? targetObj.legacyIds : [])
+        ].filter(Boolean);
+        return aliases.some(a => {
+            const u = String(a).trim().toUpperCase();
+            return u === strA || (cleanA && stripRoomPunct(a) === cleanA);
+        });
+    }
+
+    return false;
+}
+
+/**
  * Case-insensitive canonical room category resolver.
  */
 export function resolveRoomCategory(rawName, roomTypes = (window.roomTypes || [])) {
@@ -158,6 +320,14 @@ if (typeof window !== 'undefined') {
     window.getActivePropertyId = getActivePropertyId;
     window.toDisplayPropKey = toDisplayPropKey;
     window.switchProperty = switchProperty;
+    window.formatDormBedName = formatDormBedName;
+    window.tokenizeRoom = tokenizeRoom;
+    window.tokensMatch = tokensMatch;
+    window.isDormRoomObj = isDormRoomObj;
+    window.resolveHotelRoom = resolveHotelRoom;
+    window.resolveCanonicalRoomId = resolveCanonicalRoomId;
+    window.getRoomDisplayName = getRoomDisplayName;
+    window.matchesRoom = matchesRoom;
     window.resolveRoomCategory = resolveRoomCategory;
     window.getClassifiedRooms = getClassifiedRooms;
     window.getResolvedAnchors = getResolvedAnchors;
