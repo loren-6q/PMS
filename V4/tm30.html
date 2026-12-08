@@ -271,7 +271,7 @@
         import { db, appId } from './core/config.js';
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-        import { loadPropertiesCatalog, toCanonicalPropId, toDisplayPropKey } from './core/properties.js';
+        import { loadPropertiesCatalog, toCanonicalPropId, toDisplayPropKey, getRoomDisplayName } from './core/properties.js';
         import { customAlert } from './core/ui-dialogs.js';
 
         const auth = getAuth(db.app);
@@ -778,13 +778,18 @@
                            (b.lastName && guest.lastName && b.lastName.toUpperCase() === guest.lastName.toUpperCase() && b.firstName && guest.firstName && b.firstName.toUpperCase().includes(guest.firstName.toUpperCase()));
                 });
 
+                const propIdForDisplay = toCanonicalPropId(matched?.property) || gCanonProp;
+                const propRooms = (propertiesCatalog.find(p => toCanonicalPropId(p.id) === propIdForDisplay) || {}).rooms || [];
+                const formatTm30Room = rid => getRoomDisplayName(rid, propRooms) || rid;
+
                 if (guest.ocrFailed || isBlankOcr) {
                     pmsBadge = `<button type="button" onclick="window.openEditModalById('${guest.id}')" class="bg-red-100 text-red-700 border border-red-300 text-[9px] px-1.5 py-0.5 rounded uppercase font-black cursor-pointer hover:bg-red-200" title="${(guest.ocrError || 'OCR failed — click to view photo & edit').replace(/"/g, '&quot;')}">OCR FAILED</button>`;
                 } else if (matched) {
-                    const roomLabel = (matched.rooms?.length ? matched.rooms.filter(Boolean).join(',') : (matched.room || 'PMS')) || 'PMS';
+                    const matchedRooms = Array.isArray(matched.rooms) && matched.rooms.length ? matched.rooms.filter(Boolean) : (matched.room ? [matched.room] : []);
+                    const roomLabel = (matchedRooms.length ? matchedRooms.map(formatTm30Room).join(', ') : 'PMS') || 'PMS';
                     pmsBadge = `<span class="bg-emerald-100 text-emerald-700 border border-emerald-300 text-[9px] px-1.5 py-0.5 rounded uppercase font-black tracking-wide">&#10003; ${roomLabel}</span>`;
                 } else if (guest.roomNumber) {
-                    pmsBadge = `<span class="bg-blue-50 text-blue-600 border border-blue-200 text-[9px] px-1.5 py-0.5 rounded uppercase font-black">Room ${guest.roomNumber}</span>`;
+                    pmsBadge = `<span class="bg-blue-50 text-blue-600 border border-blue-200 text-[9px] px-1.5 py-0.5 rounded uppercase font-black">Room ${formatTm30Room(guest.roomNumber)}</span>`;
                 }
 
                 const displayProp = toDisplayPropKey(guest.property) || guest.property || 'UNASSIGNED';

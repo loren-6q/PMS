@@ -1415,6 +1415,24 @@ exports.channexWebhook = onRequest({
         const resolvedCountry = COUNTRY_CANONICAL[rawCountry] || rawCountry;
 
         const targetRooms = (targetProperty.rooms || []).filter(r => !r.inactive);
+        const aliasToRoomId = new Map();
+        const stripRoomKey = v => String(v || '').trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+        (targetProperty.rooms || []).forEach(r => {
+            if (!r || !r.id) return;
+            const canonUp = String(r.id).trim().toUpperCase();
+            const keys = [
+                r.id, r.name,
+                ...(Array.isArray(r.aliases) ? r.aliases : []),
+                ...(Array.isArray(r.legacyIds) ? r.legacyIds : [])
+            ].filter(Boolean);
+            keys.forEach(k => {
+                const up = String(k).trim().toUpperCase();
+                const cl = stripRoomKey(k);
+                if (up && !aliasToRoomId.has(up)) aliasToRoomId.set(up, canonUp);
+                if (cl && !aliasToRoomId.has(cl)) aliasToRoomId.set(cl, canonUp);
+            });
+        });
+
         const existingStaffDocs = await staffRef.where("property", "==", targetPropId).get();
         const activeBookings = [];
         existingStaffDocs.forEach(d => {
@@ -1426,7 +1444,13 @@ exports.channexWebhook = onRequest({
         activeBookings.forEach(b => {
             if (b.checkIn < checkOut && b.checkOut > checkIn) {
                 const bRooms = Array.isArray(b.rooms) && b.rooms.length > 0 ? b.rooms : (b.room ? [b.room] : []);
-                bRooms.forEach(rid => { if (rid) occupiedRooms.add(rid.toUpperCase().trim()); });
+                bRooms.forEach(rid => {
+                    if (!rid) return;
+                    const up = String(rid).toUpperCase().trim();
+                    occupiedRooms.add(up);
+                    const mapped = aliasToRoomId.get(up) || aliasToRoomId.get(stripRoomKey(up));
+                    if (mapped) occupiedRooms.add(mapped);
+                });
             }
         });
 
@@ -1742,11 +1766,22 @@ exports.channexDeltaSync = onCall({
 
         const activeRooms = (propData.rooms || []).filter(r => !r.inactive && r.id);
         const bedsByCategory = new Map();
+        const deltaAliasToRoomId = new Map();
+        const stripDeltaKey = v => String(v || '').trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
         activeRooms.forEach(r => {
             const catUpper = String(r.type || r.category || "").toUpperCase().trim();
+            const canonUp = String(r.id).trim().toUpperCase();
+            [r.id, r.name, ...(Array.isArray(r.aliases) ? r.aliases : []), ...(Array.isArray(r.legacyIds) ? r.legacyIds : [])]
+                .filter(Boolean)
+                .forEach(k => {
+                    const up = String(k).trim().toUpperCase();
+                    const cl = stripDeltaKey(k);
+                    if (up && !deltaAliasToRoomId.has(up)) deltaAliasToRoomId.set(up, canonUp);
+                    if (cl && !deltaAliasToRoomId.has(cl)) deltaAliasToRoomId.set(cl, canonUp);
+                });
             if (!catUpper) return;
             if (!bedsByCategory.has(catUpper)) bedsByCategory.set(catUpper, new Set());
-            bedsByCategory.get(catUpper).add(String(r.id).trim().toUpperCase());
+            bedsByCategory.get(catUpper).add(canonUp);
         });
 
         const affectedDates = new Set();
@@ -1827,7 +1862,8 @@ exports.channexDeltaSync = onCall({
 
                     const assignedRooms = (Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []))
                         .map(r => String(r || '').trim().toUpperCase())
-                        .filter(Boolean);
+                        .filter(Boolean)
+                        .map(up => deltaAliasToRoomId.get(up) || deltaAliasToRoomId.get(stripDeltaKey(up)) || up);
 
                     if (assignedRooms.length > 0) {
                         assignedRooms.forEach(rid => {

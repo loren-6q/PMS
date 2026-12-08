@@ -5,7 +5,7 @@
 
 import { db, appId } from '../core/config.js';
 import { collection, query, where, getDocs, doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { toCanonicalPropId, toDisplayPropKey } from '../core/properties.js';
+import { toCanonicalPropId, toDisplayPropKey, matchesRoom } from '../core/properties.js';
 import { isOccupyingBooking } from '../core/occupancy.js';
 import { customAlert } from '../core/ui-dialogs.js';
 
@@ -73,6 +73,7 @@ export const globalPassportSync = async () => {
                 matchedBooking = staffList.filter(x => toCanonicalPropId(x.property) === curProp).find(s => {
                     if (!isOccupyingBooking(s.status, true)) return false;
                     return getRooms(s).some(r => {
+                        if (matchesRoom(p.roomNumber, r, window.hotelRooms)) return true;
                         const normR = window.normalizeRoomId ? window.normalizeRoomId(r, curProp) : r;
                         return searchRooms.includes(r) || searchRooms.includes(normR);
                     });
@@ -220,6 +221,7 @@ export const syncTM30 = async () => {
                 else if (/^[a-zA-Z]\d$/.test(data.roomNumber)) searchRooms.push(data.roomNumber[0] + '0' + data.roomNumber[1]);
                 
                 if (rL.some(r => {
+                    if (matchesRoom(data.roomNumber, r, window.hotelRooms)) return true;
                     const normR = window.normalizeRoomId ? window.normalizeRoomId(r, curProp) : r;
                     return searchRooms.includes(r) || searchRooms.includes(normR);
                 })) match = true;

@@ -6,13 +6,30 @@
 import { db, appId } from '../core/config.js';
 import { collection, getDocs, doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { customAlert } from '../core/ui-dialogs.js';
-import { getActivePropertyId, toCanonicalPropId } from '../core/properties.js';
+import { getActivePropertyId, toCanonicalPropId, formatDormBedName, getRoomDisplayName, matchesRoom } from '../core/properties.js';
+
+const escAttr = s => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+function createPermanentRoomId() {
+    return `rm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function addLegacyName(def, name) {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    if (!Array.isArray(def.legacyNames)) def.legacyNames = [];
+    if (!def.legacyNames.some(n => String(n).trim().toUpperCase() === clean.toUpperCase())) {
+        def.legacyNames.push(clean);
+    }
+}
 
 // Canonical № Bed Formatter: [Room Name] № [01..NN]
 export function formatDormBedId(parentRoomName, bedNumber) {
-    const cleanParent = String(parentRoomName || 'Dorm').trim();
-    const paddedNum = String(bedNumber).padStart(2, '0');
-    return `${cleanParent} № ${paddedNum}`;
+    return formatDormBedName(parentRoomName, bedNumber);
 }
 
 export function clusterDefinitionsByCategory(defs = null) {
@@ -41,6 +58,9 @@ export function clusterDefinitionsByCategory(defs = null) {
 export function compileRoomsFromDefinitions() {
     const compiled = [];
     const definitions = window.roomDefinitions || [];
+    const prevCompiled = Array.isArray(window.compiledRooms) && window.compiledRooms.length
+        ? window.compiledRooms
+        : (Array.isArray(window.previousCompiledRooms) ? window.previousCompiledRooms : []);
 
     definitions.forEach(def => {
         const rawName = (def.name || 'Room').trim();
@@ -49,20 +69,31 @@ export function compileRoomsFromDefinitions() {
         const rule = def.rule || 'private';
         const floor = def.floor || '1';
 
-        // Guardrail: Ensure every room and category has an immutable permanent ID
-        if (!def.id || def.id.startsWith('room_')) {
-            def.id = (rawName || `rm_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 5)}`).trim();
+        // Guardrail: Ensure every room has an immutable opaque permanent ID (never overwrite an existing ID)
+        if (!def.id || !String(def.id).trim()) {
+            def.id = createPermanentRoomId();
+            addLegacyName(def, rawName);
+        } else {
+            def.id = String(def.id).trim();
         }
+
         if (!def.catId) {
             const siblingWithId = definitions.find(d => d.catId && (d.category || '').trim().toLowerCase() === cat.toLowerCase());
             def.catId = siblingWithId ? siblingWithId.catId : `cat_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 5)}`;
         }
-        const baseId = def.id.trim();
+        const baseId = def.id;
         const isInactive = !!def.inactive;
+        const legacyNames = Array.isArray(def.legacyNames) ? def.legacyNames : [];
 
         if (rule === 'private') {
+            const aliases = Array.from(new Set([
+                ...legacyNames,
+                ...(Array.isArray(def.aliases) ? def.aliases : [])
+            ].map(a => String(a || '').trim()).filter(a => a && a !== baseId)));
+
             compiled.push({
                 id: baseId,
+                defId: baseId,
                 name: rawName,
                 type: cat,
                 category: cat,
@@ -73,18 +104,59 @@ export function compileRoomsFromDefinitions() {
                 parentRoom: rawName,
                 isDorm: false,
                 capacity: total,
-                inactive: isInactive
+                inactive: isInactive,
+                aliases
             });
         } else {
+            // Migrate legacy dorms cleanly: capture current name & prior bed IDs before locking permanent bedIds
+            if (!Array.isArray(def.bedIds)) {
+                addLegacyName(def, rawName);
+                const matchingPrevBeds = prevCompiled.filter(pr =>
+                    pr && ((pr.defId && pr.defId === baseId) ||
+                    (pr.parentRoom && String(pr.parentRoom).trim().toUpperCase() === rawName.toUpperCase()))
+                );
+                if (matchingPrevBeds.length > 0 && !Array.isArray(def.legacyBedIds)) {
+                    def.legacyBedIds = [];
+                    matchingPrevBeds.forEach((pb, i) => {
+                        const bNum = parseInt(pb.bedNumber || (i + 1), 10);
+                        if (pb.id && bNum >= 1) def.legacyBedIds[bNum - 1] = pb.id;
+                    });
+                }
+                def.bedIds = [];
+            }
+
+            const refreshedLegacyNames = Array.isArray(def.legacyNames) ? def.legacyNames : [];
+
             for (let b = 1; b <= total; b++) {
-                const bedId = formatDormBedId(rawName, b);
+                if (!def.bedIds[b - 1] || !String(def.bedIds[b - 1]).trim()) {
+                    def.bedIds[b - 1] = `bed_${baseId}_${String(b).padStart(2, '0')}`;
+                }
+                const bedId = String(def.bedIds[b - 1]).trim();
+                const padded = String(b).padStart(2, '0');
+                const bedLabel = `№ ${padded}`;
+                const displayName = formatDormBedName(rawName, b);
+
                 let bunkType = 'single';
                 if (rule === 'odd-top') bunkType = (b % 2 !== 0) ? 'top' : 'bottom';
                 else if (rule === 'even-top') bunkType = (b % 2 === 0) ? 'top' : 'bottom';
 
+                const aliasCandidates = [];
+                refreshedLegacyNames.forEach(ln => {
+                    aliasCandidates.push(formatDormBedName(ln, b));
+                    aliasCandidates.push(`${ln} Bed ${b}`);
+                });
+                if (Array.isArray(def.legacyBedIds) && def.legacyBedIds[b - 1]) {
+                    aliasCandidates.push(def.legacyBedIds[b - 1]);
+                }
+                const bedAliases = Array.from(new Set(
+                    aliasCandidates.map(a => String(a || '').trim()).filter(a => a && a !== bedId && a !== displayName)
+                ));
+
                 compiled.push({
                     id: bedId,
-                    name: `${rawName} Bed ${b}`,
+                    defId: baseId,
+                    name: displayName,
+                    bedLabel,
                     bedNumber: b,
                     type: cat,
                     category: cat,
@@ -95,7 +167,8 @@ export function compileRoomsFromDefinitions() {
                     rule,
                     parentRoom: rawName,
                     isDorm: true,
-                    inactive: isInactive
+                    inactive: isInactive,
+                    aliases: bedAliases
                 });
             }
         }
@@ -112,6 +185,34 @@ export function compileRoomsFromDefinitions() {
     if (uBadge) uBadge.innerText = `${activeBeds.length} Beds Total`;
 
     return compiled;
+}
+
+export function handleRoomRename(idx, rawNewName) {
+    const defs = window.roomDefinitions || [];
+    const def = defs[idx];
+    if (!def) return;
+
+    const oldName = String(def.name || '').trim();
+    const newName = String(rawNewName || '').trim();
+    if (!newName) {
+        renderRoomDefinitionsTable();
+        return;
+    }
+
+    if (!def.id || !String(def.id).trim()) {
+        def.id = createPermanentRoomId();
+        if (oldName) addLegacyName(def, oldName);
+    }
+    if ((def.rule || 'private') !== 'private' && !Array.isArray(def.bedIds)) {
+        compileRoomsFromDefinitions();
+    }
+
+    if (oldName && oldName !== newName) {
+        addLegacyName(def, oldName);
+    }
+
+    def.name = newName;
+    compileRoomsFromDefinitions();
 }
 
 export function renderRoomDefinitionsTable() {
@@ -176,10 +277,10 @@ export function renderRoomDefinitionsTable() {
                     </div>
                 </div>
             </td>
-            <td><input type="text" value="${room.name || ''}" class="table-input font-bold" onchange="window.roomDefinitions[${idx}].name = this.value.trim(); window.compileRoomsFromDefinitions();"></td>
-            <td><input type="text" list="setup-category-datalist" value="${room.category || ''}" class="table-input font-bold" onchange="window.handleCategoryRename(${idx}, this.value)"></td>
+            <td><input type="text" value="${escAttr(room.name || '')}" class="table-input font-bold" onchange="window.handleRoomRename(${idx}, this.value)"></td>
+            <td><input type="text" list="setup-category-datalist" value="${escAttr(room.category || '')}" class="table-input font-bold" onchange="window.handleCategoryRename(${idx}, this.value)"></td>
             <td class="text-center"><input type="number" min="1" max="60" value="${room.beds || room.units || 1}" class="table-input text-center font-black" onchange="const v = parseInt(this.value, 10) || 1; window.roomDefinitions[${idx}].beds = v; window.roomDefinitions[${idx}].units = v; window.compileRoomsFromDefinitions();"></td>
-            <td class="text-center"><input type="text" value="${room.floor || '1'}" class="table-input text-center font-bold" onchange="window.roomDefinitions[${idx}].floor = this.value"></td>
+            <td class="text-center"><input type="text" value="${escAttr(room.floor || '1')}" class="table-input text-center font-bold" onchange="window.roomDefinitions[${idx}].floor = this.value"></td>
             <td>
                 <select class="table-input font-bold" onchange="window.roomDefinitions[${idx}].rule = this.value; window.compileRoomsFromDefinitions();">
                     <option value="private" ${room.rule === 'private' ? 'selected' : ''}>PRIVATE</option>
@@ -281,11 +382,33 @@ export function reactivateRoomDef(index) {
 
 let pendingDeleteAction = null;
 
+function getDefinitionTargetUnits(def) {
+    if (!def) return [];
+    const compiled = compileRoomsFromDefinitions();
+    const baseId = def.id ? String(def.id).trim() : '';
+    const rawName = String(def.name || '').trim();
+    return compiled.filter(u =>
+        (baseId && (u.defId === baseId || u.id === baseId)) ||
+        (!baseId && u.parentRoom === rawName)
+    );
+}
+
+function bookingUsesDefinition(booking, def, defUnits) {
+    const rList = Array.isArray(booking.rooms) && booking.rooms.length ? booking.rooms : (booking.room ? [booking.room] : []);
+    return rList.some(r => {
+        if (!r) return false;
+        if (defUnits.some(unit => matchesRoom(r, unit, defUnits))) return true;
+        if (def.id && matchesRoom(r, def.id, defUnits)) return true;
+        return false;
+    });
+}
+
 export async function deleteRoomDef(index) {
     const def = (window.roomDefinitions || [])[index];
     if (!def) return;
 
     try {
+        const defUnits = getDefinitionTargetUnits(def);
         const staffSnap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'staff'));
         const allBookings = staffSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
@@ -295,8 +418,7 @@ export async function deleteRoomDef(index) {
         const targetBookings = allBookings.filter(b => {
             const prop = toCanonicalPropId(b.property);
             if (prop !== canonProp || b.status === 'cancelled') return false;
-            const rList = Array.isArray(b.rooms) && b.rooms.length ? b.rooms : (b.room ? [b.room] : []);
-            return rList.some(r => String(r).toUpperCase().includes(def.name.toUpperCase()));
+            return bookingUsesDefinition(b, def, defUnits);
         });
 
         const futureBookings = targetBookings.filter(b => (b.checkOut || '') >= todayStr);
@@ -369,16 +491,17 @@ export function openRelocationModal(def, futureBookings, hasPast) {
     const msg = document.getElementById('relocation-msg-text');
     const actionBtn = document.getElementById('relocation-confirm-btn');
 
-    const availableTargets = (window.roomDefinitions || []).filter(r => r.name !== def.name && !r.inactive);
+    const compiled = compileRoomsFromDefinitions();
+    const availableTargetUnits = compiled.filter(u => !u.inactive && u.defId !== def.id && u.id !== def.id);
 
     if (title) title.innerText = `Active Bookings Detected (${futureBookings.length})`;
     if (msg) msg.innerText = `Move these ${futureBookings.length} guest(s) before closing "${def.name}":`;
     if (select) {
         select.innerHTML = `<option value="__UNASSIGNED__">-- UNASSIGNED TRAY --</option>` +
-            availableTargets.map(t => `<option value="${t.name}">${t.name} (${t.category})</option>`).join('');
+            availableTargetUnits.map(u => `<option value="${escAttr(u.id)}">${escAttr(getRoomDisplayName(u, compiled))} (${escAttr(u.category)})</option>`).join('');
     }
     if (actionBtn) {
-        actionBtn.onclick = () => window.executeBookingRelocation(def.name, hasPast);
+        actionBtn.onclick = () => window.executeBookingRelocation(def.id || def.name, hasPast);
     }
 
     if (modal) {
@@ -395,21 +518,24 @@ export function closeRelocationModal() {
     }
 }
 
-export async function executeBookingRelocation(roomName, hasPast) {
-    const targetRoom = document.getElementById('relocate-target-room')?.value || '__UNASSIGNED__';
-    const defIndex = (window.roomDefinitions || []).findIndex(r => r.name === roomName);
+export async function executeBookingRelocation(roomKey, hasPast) {
+    const targetRoomId = document.getElementById('relocate-target-room')?.value || '__UNASSIGNED__';
+    const defIndex = (window.roomDefinitions || []).findIndex(r => r.id === roomKey || r.name === roomKey);
     if (defIndex === -1) return;
+    const def = window.roomDefinitions[defIndex];
+    const roomName = def.name || roomKey;
 
     try {
+        const defUnits = getDefinitionTargetUnits(def);
         const canonProp = toCanonicalPropId(getActivePropertyId());
         const staffSnap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'staff'));
         const targetBookings = staffSnap.docs
             .map(d => ({ id: d.id, ...d.data() }))
-            .filter(b => toCanonicalPropId(b.property) === canonProp && ((b.rooms || []).includes(roomName) || b.room === roomName));
-        
+            .filter(b => toCanonicalPropId(b.property) === canonProp && bookingUsesDefinition(b, def, defUnits));
+
         for (let b of targetBookings) {
             const bRef = doc(db, 'artifacts', appId, 'public', 'data', 'staff', b.id);
-            const newRooms = targetRoom === '__UNASSIGNED__' ? [""] : [targetRoom];
+            const newRooms = targetRoomId === '__UNASSIGNED__' ? [""] : [targetRoomId];
             await updateDoc(bRef, {
                 rooms: newRooms,
                 room: newRooms[0],
@@ -721,8 +847,8 @@ export function executeWizardGenerate() {
     window.roomDefinitions = window.roomDefinitions || [];
 
     names.forEach(name => {
-        const uniqueId = `rm_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 6)}`;
-        window.roomDefinitions.push({
+        const uniqueId = createPermanentRoomId();
+        const defEntry = {
             id: uniqueId,
             name: name.trim(),
             category: cat,
@@ -730,8 +856,13 @@ export function executeWizardGenerate() {
             units: beds,
             floor: floor,
             rule: rule,
+            legacyNames: [],
             inactive: false
-        });
+        };
+        if (rule !== 'private') {
+            defEntry.bedIds = Array.from({ length: beds }, (_, bIdx) => `bed_${uniqueId}_${String(bIdx + 1).padStart(2, '0')}`);
+        }
+        window.roomDefinitions.push(defEntry);
     });
 
     clusterDefinitionsByCategory();
@@ -842,6 +973,7 @@ export function clearAllRoomDefs() {
 
 if (typeof window !== 'undefined') {
     window.formatDormBedId = formatDormBedId;
+    window.handleRoomRename = handleRoomRename;
     window.handleCategoryRename = handleCategoryRename;
     window.compileRoomsFromDefinitions = compileRoomsFromDefinitions;
     window.renderRoomDefinitionsTable = renderRoomDefinitionsTable;

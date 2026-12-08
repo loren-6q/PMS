@@ -6,7 +6,7 @@
 import { db, appId } from '../core/config.js';
 import { doc, setDoc, updateDoc, deleteDoc, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId } from '../core/properties.js';
+import { toCanonicalPropId, resolveHotelRoom, resolveCanonicalRoomId, getRoomDisplayName } from '../core/properties.js';
 import { isOccupyingBooking, getStatusObj } from '../core/occupancy.js';
 import { customAlert, showToast } from '../core/ui-dialogs.js';
 
@@ -36,8 +36,8 @@ const isCalendarRoomBooking = status => !NON_CALENDAR_ROOM_STATUSES.has(String(s
 const normSwapRoom = r => {
     if (!r) return '';
     if (r === '__PLACING__') return '__PLACING__';
-    const ui = window.dbToUiRoom ? window.dbToUiRoom(r) : r;
-    return String(ui || '').trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+    const canon = resolveCanonicalRoomId(r, getHotelRooms());
+    return String(canon || r).trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
 };
 
 const isSameSwapGuest = (a, b) => {
@@ -118,9 +118,8 @@ const getMergeGuestMatch = (a, b) => {
 };
 
 const getRoomCategory = roomId => {
-    const n = normSwapRoom(roomId);
-    if (!n) return '';
-    const hr = getHotelRooms().find(r => normSwapRoom(r.id) === n);
+    if (!roomId) return '';
+    const hr = resolveHotelRoom(roomId, getHotelRooms());
     return hr ? (hr.category || hr.type || '') : '';
 };
 
@@ -149,7 +148,11 @@ export const saveBooking = async (keepOpen = false) => {
 
         const bId = $('booking-id')?.value.trim() || '';
         const curProp = getPropId();
-        const rawRooms = Array.from($$('.assigned-room-select') || []).map(sel => sel.value.trim());
+        const hotelRooms = getHotelRooms();
+        const rawRooms = Array.from($$('.assigned-room-select') || []).map(sel => {
+            const v = sel.value.trim();
+            return v ? (resolveCanonicalRoomId(v, hotelRooms) || v) : '';
+        });
         const rL = rawRooms.length > 0 ? rawRooms : [""];
         const assignedRooms = rL.filter(Boolean);
         const lastNameVal = $('last-name')?.value.trim().toUpperCase() || '';
@@ -186,7 +189,7 @@ export const saveBooking = async (keepOpen = false) => {
             if (seenAssigned.has(norm)) {
                 if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
                 if (window.lucide) window.lucide.createIcons();
-                return customAlert("Duplicate Room", `Room ${r} is assigned more than once on this booking. Please select a different room or remove the duplicate row.`);
+                return customAlert("Duplicate Room", `Room ${getRoomDisplayName(r, hotelRooms) || r} is assigned more than once on this booking. Please select a different room or remove the duplicate row.`);
             }
             seenAssigned.add(norm);
         }
@@ -208,7 +211,7 @@ export const saveBooking = async (keepOpen = false) => {
                     });
                     if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
                     if (window.lucide) window.lucide.createIcons();
-                    return customAlert("Room Overlap", `Room ${r} is already assigned to ${conflict?.firstName || ''} ${conflict?.lastName || 'another guest'} during these dates.`);
+                    return customAlert("Room Overlap", `Room ${getRoomDisplayName(r, hotelRooms) || r} is already assigned to ${conflict?.firstName || ''} ${conflict?.lastName || 'another guest'} during these dates.`);
                 }
             }
         }
@@ -288,9 +291,8 @@ export const saveBooking = async (keepOpen = false) => {
             }
         }
 
-        const hotelRooms = getHotelRooms();
         const bookingRoomTypes = Array.from(new Set([
-            ...assignedRooms.map(rId => { const hr = hotelRooms.find(h => h.id === rId); return hr?.category || hr?.type; }).filter(Boolean),
+            ...assignedRooms.map(rId => { const hr = resolveHotelRoom(rId, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
             $('booked-type')?.value,
             ext?.bookedType
         ])).filter(Boolean);
@@ -324,7 +326,7 @@ export const requestDelete = () => {
                 await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id));
                 if (window.triggerAutoSync && s) {
                     const hotelRooms = getHotelRooms();
-                    const types = (s.rooms || []).map(r => hotelRooms.find(hr => hr.id === r)?.type).filter(Boolean);
+                    const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
                     window.triggerAutoSync(s.checkIn, s.checkOut, types, null, id);
                 }
                 if (window.closeGuestModal) window.closeGuestModal();
@@ -376,9 +378,10 @@ export const populateSplitRoomDropdown = (splitStart, splitEnd, excludeId) => {
             optHtml += `<optgroup label="--- ${r.type.toUpperCase()} ---">`;
             cg = r.type;
         }
-        const isOccupied = occ.has(r.id);
+        const isOccupied = window.isRoomOccupied ? window.isRoomOccupied(r.id, occ) : occ.has(r.id);
         const bunkArrow = (r.bunk === 'top' || r.bed === 'top') ? ' ↑' : ((r.bunk === 'bottom' || r.bunk === 'bot' || r.bed === 'bottom' || r.bed === 'bot') ? ' ↓' : '');
-        optHtml += `<option value="${r.id}" class="${isOccupied ? 'text-amber-700 font-bold' : 'font-bold'}">${r.id}${bunkArrow}${isOccupied ? ' (OCCUPIED — SWAP)' : ''}</option>`;
+        const dispLabel = getRoomDisplayName(r, hotelRooms) || r.id;
+        optHtml += `<option value="${escSwapHtml(r.id)}" class="${isOccupied ? 'text-amber-700 font-bold' : 'font-bold'}">${escSwapHtml(dispLabel)}${bunkArrow}${isOccupied ? ' (OCCUPIED — SWAP)' : ''}</option>`;
     });
     if (cg !== '') optHtml += `</optgroup>`;
     optHtml += `</select>`;
@@ -439,11 +442,11 @@ export const confirmSplit = async () => {
     const curProp = getPropId();
 
     const occForSplit = window.getOccupiedRooms ? window.getOccupiedRooms(splitDate, s.checkOut, id) : new Set();
-    let leg2Room = chosenRoom;
+    const hotelRooms = getHotelRooms();
+    let leg2Room = chosenRoom ? (resolveCanonicalRoomId(chosenRoom, hotelRooms) || chosenRoom) : '';
     if (!leg2Room) {
-        const hotelRooms = getHotelRooms();
-        const freeRoom = hotelRooms.find(r => !r.inactive && r.type === (s.bookedType || '') && !occForSplit.has(r.id));
-        leg2Room = freeRoom ? freeRoom.id : (s.rooms?.[0] || "");
+        const freeRoom = hotelRooms.find(r => !r.inactive && r.type === (s.bookedType || '') && !(window.isRoomOccupied ? window.isRoomOccupied(r.id, occForSplit) : occForSplit.has(r.id)));
+        leg2Room = freeRoom ? freeRoom.id : (resolveCanonicalRoomId(s.rooms?.[0], hotelRooms) || s.rooms?.[0] || "");
     }
 
     const leg2Booking = {
@@ -464,7 +467,9 @@ export const confirmSplit = async () => {
     };
 
     const isChosenOccupied = Boolean(
-        chosenRoom && Array.from(occForSplit).some(rId => String(rId).toUpperCase() === String(chosenRoom).toUpperCase())
+        chosenRoom && (window.isRoomOccupied
+            ? window.isRoomOccupied(leg2Room, occForSplit)
+            : Array.from(occForSplit).some(rId => String(rId).toUpperCase() === String(leg2Room).toUpperCase()))
     );
     if (isChosenOccupied) {
         if (window.closeModal) window.closeModal('split-modal');
@@ -500,14 +505,14 @@ export const confirmSplit = async () => {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', newLegId), leg2Booking);
 
         if (window.triggerAutoSync) {
-            const hotelRooms = getHotelRooms();
-            const types = [...(s.rooms || []), leg2Room].map(r => hotelRooms.find(hr => hr.id === r)?.type).filter(Boolean);
+            const types = [...(s.rooms || []), leg2Room].map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
             window.triggerAutoSync(s.checkIn, s.checkOut, types);
         }
 
         if (window.closeModal) window.closeModal('split-modal');
         if (window.closeGuestModal) window.closeGuestModal();
-        customAlert("Split Complete", `Booking split successfully!\n\nLeg 1: ${s.checkIn} → ${splitDate}\nLeg 2: ${splitDate} → ${s.checkOut} (Room: ${leg2Room || 'Same'})\n\nLinked with code: ${linkCode}`);
+        const leg2Label = leg2Room ? (getRoomDisplayName(leg2Room, hotelRooms) || leg2Room) : 'Same';
+        customAlert("Split Complete", `Booking split successfully!\n\nLeg 1: ${s.checkIn} → ${splitDate}\nLeg 2: ${splitDate} → ${s.checkOut} (Room: ${leg2Label})\n\nLinked with code: ${linkCode}`);
     } catch (err) {
         console.error("Split Error:", err);
         customAlert("Split Error", err.message);
@@ -1127,7 +1132,7 @@ export const confirmEarlyCheckout = async (mode) => {
 
         if (window.triggerAutoSync) {
             const hotelRooms = getHotelRooms();
-            const types = (s.rooms || []).map(r => hotelRooms.find(hr => hr.id === r)?.type).filter(Boolean);
+            const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
             window.triggerAutoSync(targetOut, math.originalOut, types);
         }
 
@@ -1174,10 +1179,12 @@ export const undoEarlyCheckout = async () => {
     const penaltyId = s.earlyCheckout.penaltyId;
     const rL = s.rooms || [s.room];
 
+    const hotelRooms = getHotelRooms();
     const occ = window.getOccupiedRooms ? window.getOccupiedRooms(s.checkOut, originalOut, id) : new Set();
     for (const r of rL) {
-        if (occ.has(r)) {
-            return customAlert("Collision Detected", `Cannot revert early checkout. Room ${r} is already occupied between ${s.checkOut} and ${originalOut}.`);
+        const isOcc = window.isRoomOccupied ? window.isRoomOccupied(r, occ) : occ.has(r);
+        if (isOcc) {
+            return customAlert("Collision Detected", `Cannot revert early checkout. Room ${getRoomDisplayName(r, hotelRooms) || r} is already occupied between ${s.checkOut} and ${originalOut}.`);
         }
     }
 
@@ -1201,8 +1208,7 @@ export const undoEarlyCheckout = async () => {
         });
 
         if (window.triggerAutoSync) {
-            const hotelRooms = getHotelRooms();
-            const types = (s.rooms || []).map(r => hotelRooms.find(hr => hr.id === r)?.type).filter(Boolean);
+            const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
             window.triggerAutoSync(s.checkOut, originalOut, types);
         }
 
@@ -1324,7 +1330,8 @@ function getSimAdjacentMerges() {
 
                 const first = mIn <= oIn ? mBook : other;
                 const second = first.id === mBook.id ? other : mBook;
-                const roomLabel = (mBook.rooms || []).find(rm => normSwapRoom(rm) === rNorm) || rNorm;
+                const rawRm = (mBook.rooms || []).find(rm => normSwapRoom(rm) === rNorm) || rNorm;
+                const roomLabel = getRoomDisplayName(rawRm, getHotelRooms()) || rawRm;
                 pairs.push({ key, first, second, roomLabel });
             });
         });
@@ -1429,11 +1436,14 @@ function renderSwapModal() {
         const roomsList = activeBooking.rooms || [];
         const q = String(swapSim.searchTerm || '').trim().toUpperCase();
         const isChainInProgress = swapSim.movesLog.length > 0 || swapSim.queue.length > 0 || Boolean(swapSim.splitSeed);
+        const hotelRooms = getHotelRooms();
+        const labelFor = rid => rid ? (getRoomDisplayName(rid, hotelRooms) || rid) : 'UNASSIGNED';
         const candidates = classifySwapTargetRooms()
             .filter(c => isChainInProgress || c.kind !== 'free')
             .filter(c => {
                 if (!q) return true;
-                const hay = `${c.room.id} ${c.hrCat} ${c.conflicts.map(x => `${x.booking.firstName} ${x.booking.lastName}`).join(' ')}`.toUpperCase();
+                const dispLabel = getRoomDisplayName(c.room, hotelRooms);
+                const hay = `${dispLabel} ${c.room.id} ${c.hrCat} ${c.conflicts.map(x => `${x.booking.firstName} ${x.booking.lastName}`).join(' ')}`.toUpperCase();
                 return hay.includes(q);
             });
 
@@ -1445,7 +1455,7 @@ function renderSwapModal() {
                     ${roomsList.map((rm, i) => `
                         <button type="button" onclick="window.selectSwapSlot(${i})" class="px-2 py-0.5 rounded text-[10px] font-black uppercase border cursor-pointer ${
                             i === slotIdx ? 'bg-cyan-600 text-white border-cyan-700' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                        }">${escSwapHtml(rm || 'UNASSIGNED')}</button>
+                        }">${escSwapHtml(labelFor(rm))}</button>
                     `).join('')}
                 </div>
             `;
@@ -1458,7 +1468,7 @@ function renderSwapModal() {
                         <span>${swapSim.movesLog.length} move(s) staged</span>
                     </div>
                     <div class="flex flex-wrap gap-1 mt-1">
-                        <span class="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-black uppercase">▶ ${escSwapHtml(guestName)} (from ${escSwapHtml(fromRoom || 'UNASSIGNED')})</span>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-black uppercase">▶ ${escSwapHtml(guestName)} (from ${escSwapHtml(labelFor(fromRoom))})</span>
                         ${swapSim.queue.map(qi => {
                             const qb = swapSim.bookings[qi.bookingId];
                             return `<span class="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-900 text-[10px] font-bold uppercase">${escSwapHtml(qb?.lastName || 'Guest')}</span>`;
@@ -1469,13 +1479,15 @@ function renderSwapModal() {
 
         const fallbackShortcut = suggestedFallback
             ? `<button type="button" onclick="window.pickSwapRoom('${escSwapHtml(suggestedFallback)}')" class="w-full py-2 px-3 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg font-black uppercase text-xs flex items-center justify-between shadow-sm cursor-pointer">
-                    <span>⚡ Place ${escSwapHtml(activeBooking.lastName || 'Guest')} into vacated ${escSwapHtml(suggestedFallback)}</span>
+                    <span>⚡ Place ${escSwapHtml(activeBooking.lastName || 'Guest')} into vacated ${escSwapHtml(labelFor(suggestedFallback))}</span>
                     <span class="text-[10px] opacity-90">1-Click</span>
                </button>`
             : '';
 
         const renderCandidateRow = c => {
             const safeId = escSwapHtml(c.room.id);
+            const safeDisp = escSwapHtml(getRoomDisplayName(c.room, hotelRooms) || c.room.id);
+            const fromDisp = escSwapHtml(labelFor(fromRoom));
             let badgeHtml = '';
             let detailHtml = '';
             let rowCls = 'border-slate-200 hover:border-cyan-500 hover:bg-cyan-50/40';
@@ -1488,7 +1500,7 @@ function renderSwapModal() {
                 const occ = c.conflicts[0].booking;
                 const occName = `${occ.firstName || ''} ${occ.lastName || ''}`.trim() || 'Guest';
                 badgeHtml = `<span class="px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800 text-[9px] font-black uppercase">SWAP ↔</span>`;
-                detailHtml = `<span class="text-slate-700 text-[10px] font-bold">${escSwapHtml(occName)} (${occ.checkIn.slice(5)} → ${occ.checkOut.slice(5)}) <span class="text-cyan-700 font-black">→ ${escSwapHtml(fromRoom)}</span></span>`;
+                detailHtml = `<span class="text-slate-700 text-[10px] font-bold">${escSwapHtml(occName)} (${occ.checkIn.slice(5)} → ${occ.checkOut.slice(5)}) <span class="text-cyan-700 font-black">→ ${fromDisp}</span></span>`;
                 rowCls = 'border-cyan-200 bg-cyan-50/20 hover:bg-cyan-50 hover:border-cyan-500';
             } else {
                 const names = c.conflicts.map(x => `${x.booking.lastName || 'Guest'} (${x.booking.checkIn.slice(5)}→${x.booking.checkOut.slice(5)})`).join(', ');
@@ -1506,14 +1518,14 @@ function renderSwapModal() {
                 : '';
 
             const chainOptionBtn = c.kind === 'swap1'
-                ? `<button type="button" onclick="event.stopPropagation(); window.pickSwapRoom('${safeId}', true)" class="px-1.5 py-0.5 rounded bg-white border border-slate-300 hover:bg-amber-100 text-slate-600 hover:text-amber-900 text-[9px] font-black uppercase shrink-0 cursor-pointer" title="Queue occupant instead of placing back in ${escSwapHtml(fromRoom)}">Chain</button>`
+                ? `<button type="button" onclick="event.stopPropagation(); window.pickSwapRoom('${safeId}', true)" class="px-1.5 py-0.5 rounded bg-white border border-slate-300 hover:bg-amber-100 text-slate-600 hover:text-amber-900 text-[9px] font-black uppercase shrink-0 cursor-pointer" title="Queue occupant instead of placing back in ${fromDisp}">Chain</button>`
                 : '';
 
             return `
                 <div onclick="window.pickSwapRoom('${safeId}', false)" class="border rounded-lg p-2 cursor-pointer transition-colors ${rowCls}">
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex items-center flex-wrap gap-1 min-w-0">
-                            <span class="font-black text-xs text-slate-900">${safeId}</span>
+                            <span class="font-black text-xs text-slate-900">${safeDisp}</span>
                             ${crossTag}
                         </div>
                         <div class="flex items-center gap-1 shrink-0">
@@ -1538,7 +1550,7 @@ function renderSwapModal() {
                         <span class="px-1.5 py-0.5 rounded text-[9px] font-black uppercase" style="background:${stObj.bg};color:${stObj.txt};border:1px solid ${stObj.border}">${stObj.label}</span>
                         <span class="font-black text-slate-900 uppercase truncate">${escSwapHtml(guestName)}</span>
                     </div>
-                    <span class="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-black uppercase shrink-0">From: ${escSwapHtml(fromRoom || 'UNASSIGNED')}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-black uppercase shrink-0">From: ${escSwapHtml(labelFor(fromRoom))}</span>
                 </div>
                 <div class="text-[10.5px] font-bold text-slate-600 mt-1">
                     ${activeBooking.checkIn} → ${activeBooking.checkOut} • Booked: ${escSwapHtml(activeBooking.bookedType || '--')} (${activeBooking.pax || 1} pax)
@@ -1576,12 +1588,15 @@ function renderSwapModal() {
     ));
     const requiresHereConfirm = movedHereGuests.length > 0;
 
+    const hotelRooms = getHotelRooms();
     const movesHtml = swapSim.movesLog.map((m, i) => {
         const b = swapSim.bookings[m.bookingId];
         const stObj = getStatusObj(b?.status || m.status);
         const targetCat = getRoomCategory(m.toRoom);
         const bookedCat = b?.bookedType || '';
         const isCross = targetCat && bookedCat && targetCat.toLowerCase() !== bookedCat.toLowerCase();
+        const fromLabel = m.fromRoom ? (getRoomDisplayName(m.fromRoom, hotelRooms) || m.fromRoom) : 'UNASSIGNED';
+        const toLabel = getRoomDisplayName(m.toRoom, hotelRooms) || m.toRoom;
         return `
             <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
                 <div class="min-w-0">
@@ -1594,9 +1609,9 @@ function renderSwapModal() {
                     <div class="text-[10px] font-bold text-slate-500 mt-0.5">${b?.checkIn || ''} → ${b?.checkOut || ''}</div>
                 </div>
                 <div class="flex items-center gap-1 font-black text-xs shrink-0">
-                    <span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">${escSwapHtml(m.fromRoom || 'UNASSIGNED')}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">${escSwapHtml(fromLabel)}</span>
                     <span class="text-slate-400">→</span>
-                    <span class="px-1.5 py-0.5 rounded bg-cyan-600 text-white">${escSwapHtml(m.toRoom)}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-cyan-600 text-white">${escSwapHtml(toLabel)}</span>
                 </div>
             </div>
         `;
@@ -2007,13 +2022,16 @@ export const confirmSwapChain = async () => {
             }
         };
 
+        const hotelRooms = getHotelRooms();
+        const toCanonList = list => (list || []).filter(r => r && r !== '__PLACING__').map(r => resolveCanonicalRoomId(r, hotelRooms) || r);
+
         // 2. Apply Split Leg 1 & Leg 2 if launched via Split-to-Swap
         if (swapSim.splitSeed) {
             const pId = swapSim.splitSeed.parentBooking.id;
             const leg1Data = swapSim.bookings[pId];
             const leg2Data = swapSim.bookings[splitLeg2Id];
             if (leg1Data && !absorbedIds.has(pId)) {
-                const leg1Rooms = (leg1Data.rooms || []).filter(r => r && r !== '__PLACING__');
+                const leg1Rooms = toCanonList(leg1Data.rooms);
                 stageUpdate(pId, {
                     ...swapSim.splitSeed.leg1Update,
                     rooms: leg1Rooms,
@@ -2021,7 +2039,7 @@ export const confirmSwapChain = async () => {
                 }, `Split booking from ${swapSim.splitSeed.splitDate}`);
             }
             if (leg2Data && !absorbedIds.has(splitLeg2Id)) {
-                const leg2Rooms = (leg2Data.rooms || []).filter(r => r && r !== '__PLACING__');
+                const leg2Rooms = toCanonList(leg2Data.rooms);
                 creates.set(leg2Data.id, {
                     ...leg2Data,
                     rooms: leg2Rooms,
@@ -2040,7 +2058,7 @@ export const confirmSwapChain = async () => {
         Object.values(swapSim.bookings).forEach(b => {
             if (!b || b.id === splitLeg2Id) return;
             const origRooms = swapSim.origRoomsMap[b.id] || [];
-            const nextRooms = (b.rooms || []).filter(r => r && r !== '__PLACING__');
+            const nextRooms = toCanonList(b.rooms);
             const changed = JSON.stringify(origRooms.filter(Boolean)) !== JSON.stringify(nextRooms);
             if (!changed) return;
 
@@ -2053,7 +2071,11 @@ export const confirmSwapChain = async () => {
             if (absorbedIds.has(b.id)) return;
 
             const bookingMoves = movesByBooking.get(b.id) || [];
-            const summaryTxt = bookingMoves.map(m => `${m.fromRoom || 'UNASSIGNED'} -> ${m.toRoom}`).join(', ');
+            const summaryTxt = bookingMoves.map(m => {
+                const fLbl = m.fromRoom ? (getRoomDisplayName(m.fromRoom, hotelRooms) || m.fromRoom) : 'UNASSIGNED';
+                const tLbl = getRoomDisplayName(m.toRoom, hotelRooms) || m.toRoom;
+                return `${fLbl} -> ${tLbl}`;
+            }).join(', ');
             stageUpdate(b.id, {
                 rooms: nextRooms,
                 room: nextRooms[0] || ''

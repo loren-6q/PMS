@@ -4,9 +4,14 @@
 // ==========================================================================
 
 import { parseYMD, getLocalYMD } from '../core/dates.js';
+import { resolveHotelRoom, resolveCanonicalRoomId, matchesRoom } from '../core/properties.js';
 
-export function getBaseRoomId(roomOrId) {
+export function getBaseRoomId(roomOrId, roomsList = (typeof window !== 'undefined' ? window.hotelRooms : [])) {
     if (!roomOrId) return '';
+    if (typeof roomOrId === 'string') {
+        const resolved = resolveHotelRoom(roomOrId, roomsList);
+        if (resolved) roomOrId = resolved;
+    }
     if (typeof roomOrId === 'object') {
         if (roomOrId.parentRoom) return roomOrId.parentRoom;
         if (roomOrId.baseRoom) return roomOrId.baseRoom;
@@ -123,8 +128,8 @@ export function suggestRoomsForBooking(bookingParams) {
 
     const normAssignRoomKey = rid => {
         if (!rid) return '';
-        const ui = window.dbToUiRoom ? window.dbToUiRoom(rid) : rid;
-        return String(ui || rid).trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+        const canon = resolveCanonicalRoomId(rid, hotelRooms);
+        return String(canon || rid).trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
     };
 
     // Precompute occupied room IDs (uppercase + canonical normalized)
@@ -145,7 +150,8 @@ export function suggestRoomsForBooking(bookingParams) {
         if (sIn < parseYMD(b.checkOut) && parseYMD(b.checkIn) < sOut) {
             rList.forEach(rid => {
                 if (!rid) return;
-                occupiedSet.add(String(rid).trim().toUpperCase());
+                const canon = resolveCanonicalRoomId(rid, hotelRooms);
+                occupiedSet.add(String(canon || rid).trim().toUpperCase());
                 occupiedNormSet.add(normAssignRoomKey(rid));
             });
         }
@@ -161,7 +167,7 @@ export function suggestRoomsForBooking(bookingParams) {
     }
 
     const getRoommateBookings = (room) => {
-        const baseRoom = getBaseRoomId(room);
+        const baseRoom = getBaseRoomId(room, hotelRooms);
         return staffBookings.filter(b => {
             const bProp = window.toCanonicalPropId ? window.toCanonicalPropId(b.property) : b.property;
             if (bProp !== curProp || b.status === 'cancelled' || b.status === 'noshow') return false;
@@ -170,7 +176,7 @@ export function suggestRoomsForBooking(bookingParams) {
             const bOut = parseYMD(b.checkOut);
             if (sIn < bOut && bIn < sOut) {
                 const rList = Array.isArray(b.rooms) && b.rooms.length ? b.rooms : (b.room ? [b.room] : []);
-                return rList.some(rid => getBaseRoomId(rid) === baseRoom);
+                return rList.some(rid => getBaseRoomId(rid, hotelRooms) === baseRoom);
             }
             return false;
         });
@@ -209,10 +215,9 @@ export function suggestRoomsForBooking(bookingParams) {
             });
         }
 
-        // 2. Fallback: Match directly via parenthetical room number hints
+        // 2. Fallback: Match directly via parenthetical room number hints or aliases
         if (matchingRooms.length === 0 && slotHints.length > 0) {
-            const hintSet = new Set(slotHints);
-            matchingRooms = hotelRooms.filter(r => hintSet.has(String(r.id).trim().toUpperCase()));
+            matchingRooms = hotelRooms.filter(r => slotHints.some(h => matchesRoom(h, r, hotelRooms)));
         }
 
         if (matchingRooms.length === 0) {
@@ -269,7 +274,7 @@ export function suggestRoomsForBooking(bookingParams) {
                 return scoreB - scoreA;
             }
 
-            return a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' });
+            return (a.name || a.id).localeCompare((b.name || b.id), undefined, { numeric: true, sensitivity: 'base' });
         });
 
         const chosen = availableRooms[0];

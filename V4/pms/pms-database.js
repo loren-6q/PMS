@@ -7,7 +7,7 @@ import { db, appId } from '../core/config.js';
 import { doc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { STATUS_CYCLE, getStatusObj } from '../core/occupancy.js';
 import { getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId } from '../core/properties.js';
+import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName } from '../core/properties.js';
 import { getDue, getPaid } from '../core/money.js';
 
 // --- DOM Selector Helpers ---
@@ -214,7 +214,7 @@ export const getFilteredBookings = (v = 'db', sKey = dbSortKey, sAsc = dbSortAsc
             const hU = rL.length === 0 || rL.includes("");
             const hT = rL.some(r => {
                 const normR = window.normalizeRoomId ? window.normalizeRoomId(r, curProp) : r;
-                const hr = hotelRooms.find(x => x.id === r || x.id === normR);
+                const hr = resolveHotelRoom(r, hotelRooms) || resolveHotelRoom(normR, hotelRooms);
                 return hr && rF.includes(hr.type);
             });
             if (!hT && (!wU || !hU)) return false;
@@ -223,8 +223,8 @@ export const getFilteredBookings = (v = 'db', sKey = dbSortKey, sAsc = dbSortAsc
     }).sort((a, b) => {
         let vA = a[sKey], vB = b[sKey];
         if (sKey === 'room') {
-            vA = a.rooms?.[0] || a.room || 'ZZZ';
-            vB = b.rooms?.[0] || b.room || 'ZZZ';
+            vA = getRoomDisplayName(a.rooms?.[0] || a.room || '', hotelRooms) || 'ZZZ';
+            vB = getRoomDisplayName(b.rooms?.[0] || b.room || '', hotelRooms) || 'ZZZ';
         }
         if (sKey === 'name') {
             vA = ((a.firstName || '') + ' ' + (a.lastName || '')).toUpperCase();
@@ -274,7 +274,7 @@ export const renderDatabase = () => {
     records.forEach(s => {
         const due = getDue(s);
         const paid = getPaid(s);
-        const asg = getRooms(s).filter(Boolean).join(', ') || '--';
+        const asg = getRooms(s).filter(Boolean).map(r => getRoomDisplayName(r, hotelRooms)).join(', ') || '--';
 
         const st = getStatusObj(s.status);
         const dueCls = due > 0.01
