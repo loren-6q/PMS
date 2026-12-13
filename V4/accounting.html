@@ -34,7 +34,7 @@
                 <!-- Date Basis Selector -->
                 <select id="acc-date-basis" onchange="window.renderAccounting()" class="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-black uppercase text-slate-700 outline-none cursor-pointer" title="Which date the range applies to">
                     <option value="checkIn">By Check-In</option>
-                    <option value="stayover">By Stayover</option>
+                    <option value="stayover">By Stayover (Prorated)</option>
                     <option value="checkOut">By Check-Out</option>
                     <option value="payment">By Payment Date</option>
                 </select>
@@ -794,14 +794,40 @@
         // 3. EXACT RESERVATION FINANCIAL DECOMPOSITION
         // ------------------------------------------------------------------
 
-        function classifyBookingFinancials(booking, todayStr, otaLagDays, includePending, dateBasis, startStr, endStr) {
+        function computeStayoverWindow(checkIn, checkOut, startStr, endStr) {
+            const inMs = parseYMD(checkIn);
+            if (!inMs) return null;
+            const rawOutMs = parseYMD(checkOut);
+            const isValidSpan = !!(rawOutMs && rawOutMs > inMs);
+            const totalNights = isValidSpan ? Math.max(1, Math.round((rawOutMs - inMs) / 86400000)) : 1;
+            const effectiveOutMs = isValidSpan ? rawOutMs : (inMs + 86400000);
+
+            const rangeStartMs = startStr ? parseYMD(startStr) : inMs;
+            const rangeEndExclMs = endStr ? (parseYMD(endStr) + 86400000) : effectiveOutMs;
+            if (rangeEndExclMs <= rangeStartMs) return null;
+
+            const overlapStartMs = Math.max(inMs, rangeStartMs);
+            const overlapEndMs = Math.min(effectiveOutMs, rangeEndExclMs);
+            if (overlapEndMs <= overlapStartMs) return null;
+
+            const overlapNights = Math.max(1, Math.round((overlapEndMs - overlapStartMs) / 86400000));
+            return {
+                totalNights,
+                overlapNights,
+                ratio: overlapNights / totalNights,
+                stayStartMs: overlapStartMs,
+                stayEndMs: overlapEndMs
+            };
+        }
+
+        function classifyBookingFinancials(booking, todayStr, otaLagDays, includePending, dateBasis, startStr, endStr, stayoverWindow = null) {
             const rawGross = roundCurrency(Number(booking.totalPrice) || 0);
             const status = String(booking.status || 'future').toLowerCase().trim();
             const isNonCollectible = NON_COLLECTIBLE_STATUSES.has(status);
 
             const inMs = parseYMD(booking.checkIn);
             const outMs = parseYMD(booking.checkOut);
-            const nights = (inMs && outMs && outMs > inMs) ? Math.max(1, Math.round((outMs - inMs) / 86400000)) : 1;
+            const totalNights = (inMs && outMs && outMs > inMs) ? Math.max(1, Math.round((outMs - inMs) / 86400000)) : 1;
 
             let cash = 0;
             let bank = 0;
@@ -914,7 +940,43 @@
                 }
             }
 
-            const net = roundCurrency(cash + bank + card + otaPayouts + (includePending ? pending : 0));
+            let net = roundCurrency(cash + bank + card + otaPayouts + (includePending ? pending : 0));
+            let nights = totalNights;
+            let grossOut = gross;
+            let feesOut = fees;
+            let cashOut = cash;
+            let bankOut = bank;
+            let cardOut = card;
+            let otaPayoutsOut = otaPayouts;
+            let pendingOut = pending;
+            let futureOut = future;
+            let unpaidOut = unpaid;
+            let overpaidOut = overpaid;
+            let uncollectibleOut = uncollectible;
+            let unknownOut = unknown;
+            let isProrated = false;
+
+            if (dateBasis === 'stayover' && stayoverWindow) {
+                const ratio = stayoverWindow.ratio;
+                nights = stayoverWindow.overlapNights;
+                isProrated = ratio < 0.999999;
+                if (isProrated) {
+                    const pr = (v) => roundCurrency(v * ratio);
+                    grossOut = pr(gross);
+                    feesOut = pr(fees);
+                    cashOut = pr(cash);
+                    bankOut = pr(bank);
+                    cardOut = pr(card);
+                    otaPayoutsOut = pr(otaPayouts);
+                    pendingOut = pr(pending);
+                    futureOut = pr(future);
+                    unpaidOut = pr(unpaid);
+                    overpaidOut = pr(overpaid);
+                    uncollectibleOut = pr(uncollectible);
+                    unknownOut = pr(unknown);
+                    net = roundCurrency(cashOut + bankOut + cardOut + otaPayoutsOut + (includePending ? pendingOut : 0));
+                }
+            }
 
             return {
                 id: booking.id,
@@ -925,19 +987,23 @@
                 checkIn: booking.checkIn || '',
                 checkOut: booking.checkOut || '',
                 nights,
-                gross,
-                fees,
+                totalNights,
+                isProrated,
+                stayStartMs: stayoverWindow ? stayoverWindow.stayStartMs : inMs,
+                stayEndMs: stayoverWindow ? stayoverWindow.stayEndMs : (outMs && outMs > inMs ? outMs : (inMs ? inMs + 86400000 : 0)),
+                gross: grossOut,
+                fees: feesOut,
                 net,
-                cash,
-                bank,
-                card,
-                otaPayouts,
-                pending,
-                future,
-                unpaid,
-                overpaid,
-                uncollectible,
-                unknown,
+                cash: cashOut,
+                bank: bankOut,
+                card: cardOut,
+                otaPayouts: otaPayoutsOut,
+                pending: pendingOut,
+                future: futureOut,
+                unpaid: unpaidOut,
+                overpaid: overpaidOut,
+                uncollectible: uncollectibleOut,
+                unknown: unknownOut,
                 unknownKeys: Array.from(new Set(unknownKeys)),
                 badCC: !!booking.badCC
             };
@@ -1064,7 +1130,8 @@
                 return `<td class="py-1.5 px-2 border-r border-slate-200 font-mono text-[11px]">${r.checkOut}</td>`;
             }
             if (colKey === 'nights') {
-                return `<td class="py-1.5 px-1.5 border-r border-slate-200 text-center font-bold">${r.nights}</td>`;
+                const ntTitle = r.isProrated ? `Prorated: ${r.nights} of ${r.totalNights} stay nights in selected period` : '';
+                return `<td class="py-1.5 px-1.5 border-r border-slate-200 text-center font-bold ${r.isProrated ? 'text-indigo-700' : ''}" title="${ntTitle}">${r.nights}${r.isProrated ? `<span class="text-[9px] text-slate-400 font-normal">/${r.totalNights}</span>` : ''}</td>`;
             }
             if (colKey === 'gross') {
                 return `<td class="py-1.5 px-2 border-r border-slate-200 text-right font-black">${fmtMoney(r.gross)}</td>`;
@@ -1130,6 +1197,7 @@
                 if (b.isMockTest) return;
                 if (toCanonicalPropId(b.property) !== curProp) return;
 
+                let stayoverWindow = null;
                 if (dateBasis === 'checkIn') {
                     if (startStr && (b.checkIn || '') < startStr) return;
                     if (endStr && (b.checkIn || '') > endStr) return;
@@ -1137,11 +1205,11 @@
                     if (startStr && (b.checkOut || '') < startStr) return;
                     if (endStr && (b.checkOut || '') > endStr) return;
                 } else if (dateBasis === 'stayover') {
-                    if (startStr && (b.checkOut || '') < startStr) return;
-                    if (endStr && (b.checkIn || '') > endStr) return;
+                    stayoverWindow = computeStayoverWindow(b.checkIn, b.checkOut, startStr, endStr);
+                    if (!stayoverWindow) return;
                 }
 
-                const fin = classifyBookingFinancials(b, todayStr, otaLagDays, includePending, dateBasis, startStr, endStr);
+                const fin = classifyBookingFinancials(b, todayStr, otaLagDays, includePending, dateBasis, startStr, endStr, stayoverWindow);
                 if (!fin) return;
 
                 if (statusSet.size > 0 && !statusSet.has(fin.status)) return;
@@ -1293,15 +1361,67 @@
             return d.toISOString().split('T')[0];
         }
 
-        function renderRollupView() {
-            const buckets = new Map();
-
-            lastComputedRows.forEach(r => {
+        function splitStayoverIntoBuckets(r, gran) {
+            const totalNts = Math.max(1, r.nights || 1);
+            if (!r.stayStartMs || !r.stayEndMs || r.stayEndMs <= r.stayStartMs) {
                 const rawDate = r.checkIn || r.checkOut || '0000-00-00';
                 let key = rawDate.slice(0, 7);
-                if (rollupGranularity === 'yearly') key = rawDate.slice(0, 4);
-                else if (rollupGranularity === 'weekly') key = getWeekStartMonday(rawDate);
+                if (gran === 'yearly') key = rawDate.slice(0, 4);
+                else if (gran === 'weekly') key = getWeekStartMonday(rawDate);
+                return [{ key, r }];
+            }
 
+            const segments = [];
+            let curMs = r.stayStartMs;
+            while (curMs < r.stayEndMs) {
+                const curYmd = new Date(curMs).toISOString().split('T')[0];
+                let key;
+                let nextStartMs;
+                if (gran === 'yearly') {
+                    const y = parseInt(curYmd.slice(0, 4), 10);
+                    key = String(y);
+                    nextStartMs = Date.UTC(y + 1, 0, 1, 12, 0, 0);
+                } else if (gran === 'weekly') {
+                    key = getWeekStartMonday(curYmd);
+                    nextStartMs = parseYMD(key) + (7 * 86400000);
+                } else {
+                    const y = parseInt(curYmd.slice(0, 4), 10);
+                    const m = parseInt(curYmd.slice(5, 7), 10);
+                    key = curYmd.slice(0, 7);
+                    nextStartMs = Date.UTC(y, m, 1, 12, 0, 0);
+                }
+                const segEndMs = Math.min(r.stayEndMs, nextStartMs);
+                const segNights = Math.max(1, Math.round((segEndMs - curMs) / 86400000));
+                segments.push({ key, segNights });
+                curMs = segEndMs;
+            }
+
+            if (segments.length <= 1) {
+                return [{ key: segments[0]?.key || '0000-00', r }];
+            }
+
+            const moneyKeys = ['gross', 'fees', 'net', 'cash', 'bank', 'card', 'otaPayouts', 'pending', 'future', 'unpaid', 'overpaid', 'uncollectible', 'unknown'];
+            const cumAllocated = Object.fromEntries(moneyKeys.map(k => [k, 0]));
+            let cumNights = 0;
+
+            return segments.map(seg => {
+                cumNights += seg.segNights;
+                const cumRatio = cumNights / totalNts;
+                const slice = { nights: seg.segNights };
+                moneyKeys.forEach(k => {
+                    const targetCum = roundCurrency(r[k] * cumRatio);
+                    slice[k] = roundCurrency(targetCum - cumAllocated[k]);
+                    cumAllocated[k] = targetCum;
+                });
+                return { key: seg.key, r: slice };
+            });
+        }
+
+        function renderRollupView() {
+            const buckets = new Map();
+            const dateBasis = document.getElementById('acc-date-basis')?.value || 'checkIn';
+
+            const addToBucket = (key, rowSlice) => {
                 if (!buckets.has(key)) {
                     buckets.set(key, {
                         period: key, count: 0, nights: 0, gross: 0, fees: 0, net: 0,
@@ -1311,20 +1431,32 @@
                 }
                 const b = buckets.get(key);
                 b.count += 1;
-                b.nights += r.nights;
-                b.gross = roundCurrency(b.gross + r.gross);
-                b.fees = roundCurrency(b.fees + r.fees);
-                b.net = roundCurrency(b.net + r.net);
-                b.cash = roundCurrency(b.cash + r.cash);
-                b.bank = roundCurrency(b.bank + r.bank);
-                b.card = roundCurrency(b.card + r.card);
-                b.otaPayouts = roundCurrency(b.otaPayouts + r.otaPayouts);
-                b.pending = roundCurrency(b.pending + r.pending);
-                b.future = roundCurrency(b.future + r.future);
-                b.unpaid = roundCurrency(b.unpaid + r.unpaid);
-                b.overpaid = roundCurrency(b.overpaid + r.overpaid);
-                b.uncollectible = roundCurrency(b.uncollectible + r.uncollectible);
-                b.unknown = roundCurrency(b.unknown + r.unknown);
+                b.nights += rowSlice.nights;
+                b.gross = roundCurrency(b.gross + rowSlice.gross);
+                b.fees = roundCurrency(b.fees + rowSlice.fees);
+                b.net = roundCurrency(b.net + rowSlice.net);
+                b.cash = roundCurrency(b.cash + rowSlice.cash);
+                b.bank = roundCurrency(b.bank + rowSlice.bank);
+                b.card = roundCurrency(b.card + rowSlice.card);
+                b.otaPayouts = roundCurrency(b.otaPayouts + rowSlice.otaPayouts);
+                b.pending = roundCurrency(b.pending + rowSlice.pending);
+                b.future = roundCurrency(b.future + rowSlice.future);
+                b.unpaid = roundCurrency(b.unpaid + rowSlice.unpaid);
+                b.overpaid = roundCurrency(b.overpaid + rowSlice.overpaid);
+                b.uncollectible = roundCurrency(b.uncollectible + rowSlice.uncollectible);
+                b.unknown = roundCurrency(b.unknown + rowSlice.unknown);
+            };
+
+            lastComputedRows.forEach(r => {
+                if (dateBasis === 'stayover') {
+                    splitStayoverIntoBuckets(r, rollupGranularity).forEach(part => addToBucket(part.key, part.r));
+                    return;
+                }
+                const rawDate = r.checkIn || r.checkOut || '0000-00-00';
+                let key = rawDate.slice(0, 7);
+                if (rollupGranularity === 'yearly') key = rawDate.slice(0, 4);
+                else if (rollupGranularity === 'weekly') key = getWeekStartMonday(rawDate);
+                addToBucket(key, r);
             });
 
             const sorted = Array.from(buckets.values()).sort((a, b) => a.period.localeCompare(b.period));
