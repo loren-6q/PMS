@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Reservation Card Guarantee</title>
+    <title>Direct Booking &amp; Card Guarantee | Wild &amp; Wandering</title>
     <link rel="apple-touch-icon" href="../gfx/WWicon.png">
     <link rel="icon" type="image/png" href="../gfx/WWicon.png">
     <script src="https://cdn.tailwindcss.com"></script>
@@ -11,110 +11,426 @@
     <script src="https://js.stripe.com/v3/"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
+    <style>
+        html, body {
+            position: static !important;
+            overflow-x: clip !important;
+            overflow-y: auto !important;
+            height: auto !important;
+            min-height: 100dvh;
+            font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+            background-color: #FAF9F6;
+            color: #1C1917;
+        }
+        .font-display {
+            font-family: 'Fraunces', Georgia, serif;
+        }
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+        }
+        @media print {
+            .no-print { display: none !important; }
+        }
+    </style>
 </head>
-<body class="bg-slate-100 text-slate-800 min-h-screen flex flex-col">
+<body class="bg-[#FAF9F6] text-stone-900 min-h-screen flex flex-col">
 
-    <header class="bg-slate-900 text-white border-b border-slate-800 px-4 py-3">
-        <div class="max-w-2xl mx-auto flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5 min-w-0">
-                <img id="prop-logo" src="../gfx/WWicon.png" alt="Property Logo" class="h-8 w-8 rounded object-contain bg-white p-0.5 shrink-0">
-                <div class="min-w-0">
-                    <div id="prop-name" class="text-sm font-black uppercase tracking-wider truncate">Reservation Guarantee</div>
-                    <div class="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">
-                        <i data-lucide="shield-check" size="11" class="text-emerald-400"></i> Secured by Stripe
+    <!-- ====================================================================== -->
+    <!-- MODE 1: RESERVATION CARD GUARANTEE (PRESERVED ?guarantee=...&t=...)     -->
+    <!-- ====================================================================== -->
+    <div id="guarantee-mode" class="hidden flex-1 flex flex-col">
+        <header class="bg-slate-900 text-white border-b border-slate-800 px-4 py-3">
+            <div class="max-w-2xl mx-auto flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <img id="prop-logo" src="../gfx/WWicon.png" alt="Property Logo" class="h-8 w-8 rounded object-contain bg-white p-0.5 shrink-0">
+                    <div class="min-w-0">
+                        <div id="prop-name" class="text-sm font-black uppercase tracking-wider truncate">Reservation Guarantee</div>
+                        <div class="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">
+                            <i data-lucide="shield-check" size="11" class="text-emerald-400"></i> Secured by Stripe
+                        </div>
                     </div>
                 </div>
+                <span id="ref-badge" class="hidden px-2 py-1 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-bold text-slate-200"></span>
             </div>
-            <span id="ref-badge" class="hidden px-2 py-1 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-bold text-slate-200"></span>
-        </div>
-    </header>
+        </header>
 
-    <main class="flex-1 max-w-2xl w-full mx-auto p-4 flex flex-col justify-center">
-        <div id="state-loading" class="bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center">
-            <div class="spinner mx-auto"></div>
-            <p class="mt-4 text-xs font-black uppercase tracking-widest text-slate-500">Verifying Reservation Link...</p>
-        </div>
-
-        <div id="state-error" class="hidden bg-white rounded-xl border border-rose-200 shadow-sm p-6 text-center space-y-3">
-            <div class="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
-                <i data-lucide="alert-triangle" size="20"></i>
-            </div>
-            <h1 class="text-base font-black uppercase text-slate-900">Link Unavailable</h1>
-            <p id="error-msg" class="text-xs font-semibold text-slate-600 leading-relaxed"></p>
-        </div>
-
-        <div id="state-ready" class="hidden space-y-4">
-            <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                <div class="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between">
-                    <span class="text-[10px] font-black uppercase tracking-wider text-slate-500">Reservation Summary</span>
-                    <span id="sum-nights" class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-black uppercase"></span>
-                </div>
-                <div class="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                    <div>
-                        <span class="block text-[9px] font-black uppercase text-slate-400">Guest</span>
-                        <span id="sum-guest" class="font-black text-slate-900 uppercase"></span>
-                    </div>
-                    <div>
-                        <span class="block text-[9px] font-black uppercase text-slate-400">Check-in</span>
-                        <span id="sum-in" class="font-bold text-slate-800"></span>
-                    </div>
-                    <div>
-                        <span class="block text-[9px] font-black uppercase text-slate-400">Check-out</span>
-                        <span id="sum-out" class="font-bold text-slate-800"></span>
-                    </div>
-                    <div class="col-span-2">
-                        <span class="block text-[9px] font-black uppercase text-slate-400">Room / Category</span>
-                        <span id="sum-room" class="font-bold text-slate-800"></span>
-                    </div>
-                    <div>
-                        <span class="block text-[9px] font-black uppercase text-slate-400">Balance Due</span>
-                        <span id="sum-due" class="font-black text-slate-900 text-sm"></span>
-                    </div>
-                </div>
+        <main class="flex-1 max-w-2xl w-full mx-auto p-4 flex flex-col justify-center">
+            <div id="state-loading" class="bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center">
+                <div class="spinner mx-auto"></div>
+                <p class="mt-4 text-xs font-black uppercase tracking-widest text-slate-500">Verifying Reservation Link...</p>
             </div>
 
-            <div id="saved-card-banner" class="hidden bg-emerald-50 border border-emerald-300 rounded-xl p-4 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                        <i data-lucide="check" size="16"></i>
-                    </div>
-                    <div>
-                        <div class="text-xs font-black uppercase text-emerald-900">Card Saved on File</div>
-                        <div id="saved-card-text" class="text-xs font-bold text-emerald-700 mt-0.5"></div>
-                    </div>
+            <div id="state-error" class="hidden bg-white rounded-xl border border-rose-200 shadow-sm p-6 text-center space-y-3">
+                <div class="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                    <i data-lucide="alert-triangle" size="20"></i>
                 </div>
-                <button type="button" id="btn-replace-card" class="px-3 py-1.5 rounded bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-black uppercase cursor-pointer">Replace Card</button>
+                <h1 class="text-base font-black uppercase text-slate-900">Link Unavailable</h1>
+                <p id="error-msg" class="text-xs font-semibold text-slate-600 leading-relaxed"></p>
             </div>
 
-            <form id="card-form" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
-                <div class="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex gap-2.5 text-xs text-indigo-900">
-                    <i data-lucide="lock" size="16" class="text-indigo-600 shrink-0 mt-0.5"></i>
-                    <div>
-                        <strong class="block font-black uppercase text-[10px] tracking-wider">No Immediate Charge</strong>
-                        <p class="text-[11px] font-medium text-indigo-800 mt-0.5 leading-snug">Your card details are tokenized securely with Stripe to guarantee this booking and settle remaining folio balances per property policy.</p>
+            <div id="state-ready" class="hidden space-y-4">
+                <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-slate-500">Reservation Summary</span>
+                        <span id="sum-nights" class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-black uppercase"></span>
+                    </div>
+                    <div class="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                            <span class="block text-[9px] font-black uppercase text-slate-400">Guest</span>
+                            <span id="sum-guest" class="font-black text-slate-900 uppercase"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[9px] font-black uppercase text-slate-400">Check-in</span>
+                            <span id="sum-in" class="font-bold text-slate-800"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[9px] font-black uppercase text-slate-400">Check-out</span>
+                            <span id="sum-out" class="font-bold text-slate-800"></span>
+                        </div>
+                        <div class="col-span-2">
+                            <span class="block text-[9px] font-black uppercase text-slate-400">Room / Category</span>
+                            <span id="sum-room" class="font-bold text-slate-800"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[9px] font-black uppercase text-slate-400">Balance Due</span>
+                            <span id="sum-due" class="font-black text-slate-900 text-sm"></span>
+                        </div>
                     </div>
                 </div>
 
-                <div>
-                    <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Cardholder Name</label>
-                    <input type="text" id="cardholder-name" required class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">
+                <div id="saved-card-banner" class="hidden bg-emerald-50 border border-emerald-300 rounded-xl p-4 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                            <i data-lucide="check" size="16"></i>
+                        </div>
+                        <div>
+                            <div class="text-xs font-black uppercase text-emerald-900">Card Saved on File</div>
+                            <div id="saved-card-text" class="text-xs font-bold text-emerald-700 mt-0.5"></div>
+                        </div>
+                    </div>
+                    <button type="button" id="btn-replace-card" class="px-3 py-1.5 rounded bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-black uppercase cursor-pointer">Replace Card</button>
                 </div>
 
-                <div>
-                    <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Credit or Debit Card</label>
-                    <div id="card-element" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5"></div>
-                    <div id="card-errors" class="hidden text-rose-600 text-xs font-bold mt-1.5"></div>
+                <form id="card-form" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
+                    <div class="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex gap-2.5 text-xs text-indigo-900">
+                        <i data-lucide="lock" size="16" class="text-indigo-600 shrink-0 mt-0.5"></i>
+                        <div>
+                            <strong class="block font-black uppercase text-[10px] tracking-wider">No Immediate Charge</strong>
+                            <p class="text-[11px] font-medium text-indigo-800 mt-0.5 leading-snug">Your card details are tokenized securely with Stripe to guarantee this booking and settle remaining folio balances per property policy.</p>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Cardholder Name</label>
+                        <input type="text" id="cardholder-name" required class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+
+                    <div>
+                        <label class="block text-[10px] font-black uppercase text-slate-500 mb-1">Credit or Debit Card</label>
+                        <div id="card-element" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2.5"></div>
+                        <div id="card-errors" class="hidden text-rose-600 text-xs font-bold mt-1.5"></div>
+                    </div>
+
+                    <button type="submit" id="submit-card-btn" class="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+                        <i data-lucide="shield-check" size="15"></i>
+                        <span>Save Card Guarantee</span>
+                    </button>
+                </form>
+            </div>
+        </main>
+    </div>
+
+    <!-- ====================================================================== -->
+    <!-- MODE 2: MULTI-PROPERTY DIRECT BOOKING ENGINE                          -->
+    <!-- ====================================================================== -->
+    <div id="direct-mode" class="hidden flex-1 flex flex-col">
+        <!-- Top Header: Strict 3-Zone Commerce Navigation -->
+        <header class="bg-white/95 backdrop-blur border-b border-stone-200 sticky top-0 z-40 no-print">
+            <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+                <a href="book.html" class="flex items-center gap-3 min-w-0 shrink-0">
+                    <img id="hdr-logo" src="../gfx/WWicon.png" alt="Wild &amp; Wandering" class="h-9 w-9 rounded-lg object-contain border border-stone-200 bg-white p-0.5">
+                    <div class="min-w-0">
+                        <div class="font-display text-base sm:text-lg font-bold tracking-tight text-stone-900 truncate">Wild &amp; Wandering</div>
+                        <div class="text-[11px] font-semibold text-stone-500 tracking-wide">Direct Reservations</div>
+                    </div>
+                </a>
+
+                <!-- Center: Dynamic Multi-Property Selector -->
+                <nav id="prop-tabs" aria-label="Properties" class="hidden md:flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <!-- Populated dynamically from Firestore catalog -->
+                </nav>
+
+                <!-- Right: Primary Guarantee Clarity -->
+                <div class="flex items-center gap-3 shrink-0">
+                    <div class="hidden sm:flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                        <i data-lucide="badge-check" class="w-4 h-4 text-emerald-700"></i>
+                        <span>Best Direct Rate</span>
+                    </div>
+                    <button type="button" onclick="window.scrollTo({ top: document.getElementById('search-section').offsetTop - 80, behavior: 'smooth' })" class="px-3.5 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold tracking-wide transition-colors cursor-pointer">
+                        Find Rooms
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Search & Property Bar -->
+        <section id="search-section" class="bg-stone-900 text-white border-b border-stone-800 no-print">
+            <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+                <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                    <div class="space-y-1.5 max-w-2xl">
+                        <div class="text-xs font-semibold uppercase tracking-widest text-emerald-400">Book Direct · Instant Confirmation · Zero OTA Fees</div>
+                        <h1 id="hero-prop-title" class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Select Your Property &amp; Dates</h1>
+                        <p id="hero-prop-sub" class="text-sm text-stone-300 leading-relaxed">Real-time room and bed availability synced directly with our front desk.</p>
+                    </div>
+                    <div id="hero-prop-meta" class="text-xs text-stone-300 space-y-1 shrink-0"></div>
                 </div>
 
-                <button type="submit" id="submit-card-btn" class="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-sm">
-                    <i data-lucide="shield-check" size="15"></i>
-                    <span>Save Card Guarantee</span>
-                </button>
-            </form>
-        </div>
-    </main>
+                <!-- Mobile/Unified Search Card -->
+                <form id="search-form" class="bg-white text-stone-900 rounded-xl p-3 sm:p-4 shadow-lg border border-stone-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                    <div class="lg:col-span-4">
+                        <label for="search-prop" class="block text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1">Property</label>
+                        <select id="search-prop" class="w-full h-11 px-3 rounded-lg bg-stone-50 border border-stone-300 text-sm font-bold text-stone-900 outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer">
+                            <option value="">Loading properties...</option>
+                        </select>
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label for="search-in" class="block text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1">Check-in</label>
+                        <input type="date" id="search-in" required class="w-full h-11 px-3 rounded-lg bg-stone-50 border border-stone-300 text-sm font-semibold text-stone-900 outline-none focus:ring-2 focus:ring-emerald-600">
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label for="search-out" class="block text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1">Check-out</label>
+                        <input type="date" id="search-out" required class="w-full h-11 px-3 rounded-lg bg-stone-50 border border-stone-300 text-sm font-semibold text-stone-900 outline-none focus:ring-2 focus:ring-emerald-600">
+                    </div>
+                    <div class="lg:col-span-1">
+                        <label for="search-pax" class="block text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1">Guests</label>
+                        <input type="number" id="search-pax" min="1" max="20" value="1" class="w-full h-11 px-2.5 rounded-lg bg-stone-50 border border-stone-300 text-sm font-bold text-center text-stone-900 outline-none focus:ring-2 focus:ring-emerald-600">
+                    </div>
+                    <div class="lg:col-span-1 sm:col-span-2">
+                        <button type="submit" id="search-btn" class="w-full h-11 px-4 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+                            <i data-lucide="search" class="w-4 h-4"></i>
+                            <span class="lg:hidden">Check Rates</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <!-- Main Booking Workspace -->
+        <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+            <!-- Loading State -->
+            <div id="direct-loading" class="bg-white rounded-xl border border-stone-200 p-10 text-center">
+                <div class="spinner mx-auto"></div>
+                <p class="mt-4 text-xs font-bold uppercase tracking-widest text-stone-500">Checking Live Availability &amp; Rates...</p>
+            </div>
+
+            <!-- Error Banner -->
+            <div id="direct-error" class="hidden bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-4 mb-6 text-sm font-semibold flex items-start gap-2.5">
+                <i data-lucide="alert-circle" class="w-5 h-5 text-rose-600 shrink-0 mt-0.5"></i>
+                <span id="direct-error-text"></span>
+            </div>
+
+            <!-- Results + Checkout Grid -->
+            <div id="direct-workspace" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- Left Column: Available Rooms / Beds -->
+                <div class="lg:col-span-7 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
+                        <div>
+                            <h2 class="text-lg font-extrabold text-stone-900 tracking-tight" id="avail-heading">Available Rooms &amp; Beds</h2>
+                            <p class="text-xs font-medium text-stone-500 mt-0.5 tabular-nums" id="avail-sub"></p>
+                        </div>
+                        <span class="text-xs font-semibold text-stone-600" id="avail-policy-note">Pay at property or save card below</span>
+                    </div>
+
+                    <div id="rooms-list" class="space-y-3.5">
+                        <!-- Dynamically populated categories -->
+                    </div>
+                </div>
+
+                <!-- Right Column: Sticky Reservation Summary & Guest Form -->
+                <aside class="lg:col-span-5 lg:sticky lg:top-20 space-y-4">
+                    <div id="checkout-empty" class="bg-white rounded-xl border border-stone-200 p-6 text-center space-y-2">
+                        <div class="w-10 h-10 rounded-full bg-stone-100 text-stone-600 flex items-center justify-center mx-auto">
+                            <i data-lucide="bed-double" class="w-5 h-5"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-stone-900">Choose a Room or Bed</h3>
+                        <p class="text-xs text-stone-500 leading-relaxed">Select Direct Non-Refundable or Flexible Refundable rates on the left to complete your reservation.</p>
+                    </div>
+
+                    <form id="direct-checkout-form" class="hidden bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
+                        <div class="bg-stone-900 text-white px-4 py-3 flex items-center justify-between">
+                            <div>
+                                <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-400">Your Selection</div>
+                                <div id="sel-cat-title" class="text-sm font-extrabold truncate">Room</div>
+                            </div>
+                            <div class="text-right tabular-nums">
+                                <div id="sel-total-price" class="text-base font-extrabold text-white">--</div>
+                                <div id="sel-nights-label" class="text-[10px] text-stone-300"></div>
+                            </div>
+                        </div>
+
+                        <div class="p-4 bg-stone-50 border-b border-stone-200 text-xs space-y-1.5">
+                            <div class="flex justify-between">
+                                <span class="text-stone-500 font-medium">Property</span>
+                                <span id="sel-prop-name" class="font-bold text-stone-900 text-right"></span>
+                            </div>
+                            <div class="flex justify-between tabular-nums">
+                                <span class="text-stone-500 font-medium">Dates</span>
+                                <span id="sel-dates" class="font-bold text-stone-900"></span>
+                            </div>
+                            <div class="flex justify-between">
+                                <span class="text-stone-500 font-medium">Rate Plan</span>
+                                <span id="sel-plan-label" class="font-bold text-emerald-800"></span>
+                            </div>
+                        </div>
+
+                        <div class="p-4 space-y-3 text-xs">
+                            <div class="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label for="g-first" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">First Name *</label>
+                                    <input type="text" id="g-first" required placeholder="Alex" class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold outline-none focus:ring-2 focus:ring-emerald-600">
+                                </div>
+                                <div>
+                                    <label for="g-last" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Last Name *</label>
+                                    <input type="text" id="g-last" required placeholder="Morgan" class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold outline-none focus:ring-2 focus:ring-emerald-600">
+                                </div>
+                            </div>
+
+                            <div>
+                                <label for="g-email" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Email Address *</label>
+                                <input type="email" id="g-email" required placeholder="you@example.com" class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold outline-none focus:ring-2 focus:ring-emerald-600">
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label for="g-phone" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Phone / WhatsApp *</label>
+                                    <input type="tel" id="g-phone" required placeholder="+66 ..." class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold outline-none focus:ring-2 focus:ring-emerald-600">
+                                </div>
+                                <div>
+                                    <label for="g-country" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Nationality</label>
+                                    <input type="text" id="g-country" placeholder="e.g. GBR, USA, DEU" class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold uppercase outline-none focus:ring-2 focus:ring-emerald-600">
+                                </div>
+                            </div>
+
+                            <div>
+                                <label for="g-eta" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Estimated Arrival</label>
+                                <input type="text" id="g-eta" placeholder="e.g. 15:00" class="w-full h-10 px-3 rounded-lg bg-stone-50 border border-stone-300 font-semibold outline-none focus:ring-2 focus:ring-emerald-600">
+                            </div>
+
+                            <div>
+                                <label for="g-notes" class="block text-[11px] font-bold uppercase tracking-wide text-stone-600 mb-1">Special Requests</label>
+                                <textarea id="g-notes" rows="2" placeholder="Bottom bunk preference, ferry arrival time, etc." class="w-full p-2.5 rounded-lg bg-stone-50 border border-stone-300 font-medium outline-none focus:ring-2 focus:ring-emerald-600"></textarea>
+                            </div>
+
+                            <div id="checkout-form-error" class="hidden text-rose-600 text-xs font-bold bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></div>
+
+                            <button type="submit" id="confirm-booking-btn" class="w-full h-11 rounded-lg bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer">
+                                <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                                <span>Confirm Direct Reservation</span>
+                            </button>
+                            <p class="text-[11px] text-stone-500 text-center leading-snug">Instant confirmation recorded directly in our front-desk PMS. Save a guarantee card after confirmation.</p>
+                        </div>
+                    </form>
+                </aside>
+            </div>
+
+            <!-- Reservation Confirmed Screen -->
+            <section id="direct-confirmed" class="hidden max-w-2xl mx-auto space-y-5">
+                <div class="bg-white rounded-xl border border-emerald-200 shadow-sm overflow-hidden">
+                    <div class="bg-emerald-900 text-white px-5 py-5 flex items-center justify-between gap-4">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-full bg-emerald-700 flex items-center justify-center shrink-0">
+                                <i data-lucide="check" class="w-5 h-5 text-white"></i>
+                            </div>
+                            <div>
+                                <div class="text-xs font-bold uppercase tracking-widest text-emerald-300">Reservation Confirmed</div>
+                                <h2 id="conf-prop-name" class="font-display text-xl font-bold">Property</h2>
+                            </div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-300">Booking Ref</div>
+                            <div id="conf-bookid" class="font-mono text-sm font-extrabold text-white"></div>
+                        </div>
+                    </div>
+
+                    <div class="p-5 grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs border-b border-stone-200">
+                        <div>
+                            <span class="block text-[10px] font-bold uppercase text-stone-400">Guest</span>
+                            <span id="conf-guest" class="font-extrabold text-stone-900 uppercase"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[10px] font-bold uppercase text-stone-400">Check-in</span>
+                            <span id="conf-in" class="font-bold text-stone-800 tabular-nums"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[10px] font-bold uppercase text-stone-400">Check-out</span>
+                            <span id="conf-out" class="font-bold text-stone-800 tabular-nums"></span>
+                        </div>
+                        <div class="col-span-2">
+                            <span class="block text-[10px] font-bold uppercase text-stone-400">Accommodation &amp; Plan</span>
+                            <span id="conf-room" class="font-bold text-stone-800"></span>
+                        </div>
+                        <div>
+                            <span class="block text-[10px] font-bold uppercase text-stone-400">Total Amount</span>
+                            <span id="conf-total" class="font-extrabold text-emerald-900 text-sm tabular-nums"></span>
+                        </div>
+                    </div>
+
+                    <div class="px-5 py-3 bg-stone-50 flex flex-wrap items-center justify-between gap-3 no-print">
+                        <span class="text-xs text-stone-600 font-medium">Keep your reference number (<strong id="conf-ref-inline" class="font-mono"></strong>) for check-in.</span>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-lg bg-white border border-stone-300 hover:bg-stone-100 text-xs font-bold text-stone-700 cursor-pointer">Print Summary</button>
+                            <button type="button" id="book-another-btn" class="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer">Book Another Stay</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Optional Post-Booking Stripe Card Guarantee Box -->
+                <div id="conf-stripe-section" class="hidden no-print">
+                    <div id="conf-card-saved" class="hidden bg-emerald-50 border border-emerald-300 rounded-xl p-4 flex items-center gap-3">
+                        <div class="w-8 h-8 rounded-full bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                            <i data-lucide="shield-check" class="w-4 h-4"></i>
+                        </div>
+                        <div>
+                            <div class="text-xs font-extrabold uppercase text-emerald-900">Card Guarantee Saved</div>
+                            <div id="conf-card-saved-text" class="text-xs font-semibold text-emerald-800 mt-0.5"></div>
+                        </div>
+                    </div>
+
+                    <form id="conf-card-form" class="bg-white rounded-xl border border-stone-200 shadow-sm p-5 space-y-3">
+                        <div class="flex items-start gap-2.5">
+                            <i data-lucide="lock" class="w-4 h-4 text-emerald-800 shrink-0 mt-0.5"></i>
+                            <div>
+                                <h3 class="text-xs font-extrabold uppercase tracking-wider text-stone-900">Guarantee Your Booking With a Card (Optional / Recommended)</h3>
+                                <p class="text-xs text-stone-600 mt-0.5 leading-relaxed">No immediate charge is taken right now. Securing a card holds your room for late arrivals and peak dates.</p>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold uppercase text-stone-600 mb-1">Cardholder Name</label>
+                            <input type="text" id="conf-cardholder-name" required class="w-full bg-stone-50 border border-stone-300 rounded-lg px-3 py-2 text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-emerald-600">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold uppercase text-stone-600 mb-1">Credit or Debit Card</label>
+                            <div id="conf-card-element" class="w-full bg-stone-50 border border-stone-300 rounded-lg px-3 py-2.5"></div>
+                            <div id="conf-card-errors" class="hidden text-rose-600 text-xs font-bold mt-1.5"></div>
+                        </div>
+                        <button type="submit" id="conf-submit-card-btn" class="w-full py-2.5 bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white rounded-lg text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer">
+                            <i data-lucide="shield-check" class="w-4 h-4"></i>
+                            <span>Save Card Guarantee</span>
+                        </button>
+                    </form>
+                </div>
+            </section>
+        </main>
+
+        <footer class="border-t border-stone-200 bg-white py-5 px-4 sm:px-6 text-center text-xs text-stone-500 no-print">
+            <div class="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+                <span>Wild &amp; Wandering Hospitality · Direct Reservations</span>
+                <span id="footer-contact">Live Availability &amp; Best Rate Guarantee</span>
+            </div>
+        </footer>
+    </div>
 
     <script type="module">
         import { functions } from './core/config.js';
@@ -123,75 +439,94 @@
 
         const $ = id => document.getElementById(id);
         const params = new URLSearchParams(window.location.search);
-        const bookingId = (params.get('guarantee') || params.get('bookingId') || '').trim();
-        const token = (params.get('t') || params.get('token') || '').trim();
+        const bookingIdParam = (params.get('guarantee') || params.get('bookingId') || '').trim();
+        const tokenParam = (params.get('t') || params.get('token') || '').trim();
+        const isGuaranteeMode = Boolean(bookingIdParam && tokenParam);
 
-        let stripeInstance = null;
-        let cardElement = null;
-        let currentSummary = null;
+        function escHtml(str) {
+            return String(str || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+        }
 
-        function showError(msg) {
-            $('state-loading').classList.add('hidden');
-            $('state-ready').classList.add('hidden');
-            $('state-error').classList.remove('hidden');
-            $('error-msg').textContent = msg;
+        function addDaysYmd(ymd, days) {
+            const d = new Date(ymd + 'T12:00:00Z');
+            d.setUTCDate(d.getUTCDate() + days);
+            return d.toISOString().split('T')[0];
+        }
+
+        function getTodayYmd() {
+            const now = new Date();
+            const yr = now.getFullYear();
+            const mo = String(now.getMonth() + 1).padStart(2, '0');
+            const dy = String(now.getDate()).padStart(2, '0');
+            return `${yr}-${mo}-${dy}`;
+        }
+
+        // ==================================================================
+        // MODE 1: EXISTING CARD GUARANTEE FLOW (?guarantee=...&t=...)
+        // ==================================================================
+        async function bootGuaranteeMode() {
+            $('guarantee-mode').classList.remove('hidden');
             if (window.lucide) window.lucide.createIcons();
-        }
 
-        function mountStripeCard(publishableKey) {
-            if (!publishableKey) {
-                showError('Online card guarantee is not yet configured for this property. Please contact the front desk.');
-                return false;
+            let stripeInstance = null;
+            let cardElement = null;
+            let currentSummary = null;
+
+            function showError(msg) {
+                $('state-loading').classList.add('hidden');
+                $('state-ready').classList.add('hidden');
+                $('state-error').classList.remove('hidden');
+                $('error-msg').textContent = msg;
+                if (window.lucide) window.lucide.createIcons();
             }
-            if (!window.Stripe) {
-                showError('Unable to load Stripe Checkout SDK. Please refresh and try again.');
-                return false;
-            }
-            stripeInstance = window.Stripe(publishableKey);
-            const elements = stripeInstance.elements();
-            cardElement = elements.create('card', {
-                hidePostalCode: true,
-                style: {
-                    base: { color: '#0f172a', fontSize: '14px', '::placeholder': { color: '#94a3b8' } },
-                    invalid: { color: '#e11d48', iconColor: '#e11d48' }
+
+            function mountStripeCard(publishableKey) {
+                if (!publishableKey) {
+                    showError('Online card guarantee is not yet configured for this property. Please contact the front desk.');
+                    return false;
                 }
-            });
-            cardElement.mount('#card-element');
-            cardElement.on('change', (ev) => {
-                const errEl = $('card-errors');
-                if (ev.error) {
-                    errEl.textContent = ev.error.message;
-                    errEl.classList.remove('hidden');
-                } else {
-                    errEl.textContent = '';
-                    errEl.classList.add('hidden');
+                if (!window.Stripe) {
+                    showError('Unable to load Stripe Checkout SDK. Please refresh and try again.');
+                    return false;
                 }
-            });
-            return true;
-        }
-
-        function updateSavedBanner(card) {
-            if (!card || !card.last4) {
-                $('saved-card-banner').classList.add('hidden');
-                $('card-form').classList.remove('hidden');
-                return;
+                stripeInstance = window.Stripe(publishableKey);
+                const elements = stripeInstance.elements();
+                cardElement = elements.create('card', {
+                    hidePostalCode: true,
+                    style: {
+                        base: { color: '#0f172a', fontSize: '14px', '::placeholder': { color: '#94a3b8' } },
+                        invalid: { color: '#e11d48', iconColor: '#e11d48' }
+                    }
+                });
+                cardElement.mount('#card-element');
+                cardElement.on('change', (ev) => {
+                    const errEl = $('card-errors');
+                    if (ev.error) {
+                        errEl.textContent = ev.error.message;
+                        errEl.classList.remove('hidden');
+                    } else {
+                        errEl.textContent = '';
+                        errEl.classList.add('hidden');
+                    }
+                });
+                return true;
             }
-            const expStr = (card.expMonth && card.expYear) ? ` (Exp ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)})` : '';
-            $('saved-card-text').textContent = `${String(card.brand || 'CARD').toUpperCase()} •••• ${card.last4}${expStr}`;
-            $('saved-card-banner').classList.remove('hidden');
-            $('card-form').classList.add('hidden');
-        }
 
-        async function boot() {
-            if (window.lucide) window.lucide.createIcons();
-            if (!bookingId || !token) {
-                showError('This reservation link is missing required verification details. Please request a fresh card link from the property.');
-                return;
+            function updateSavedBanner(card) {
+                if (!card || !card.last4) {
+                    $('saved-card-banner').classList.add('hidden');
+                    $('card-form').classList.remove('hidden');
+                    return;
+                }
+                const expStr = (card.expMonth && card.expYear) ? ` (Exp ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)})` : '';
+                $('saved-card-text').textContent = `${String(card.brand || 'CARD').toUpperCase()} •••• ${card.last4}${expStr}`;
+                $('saved-card-banner').classList.remove('hidden');
+                $('card-form').classList.add('hidden');
             }
 
             try {
                 const getGuaranteeFn = httpsCallable(functions, 'getBookingCardGuarantee');
-                const res = await getGuaranteeFn({ bookingId, token });
+                const res = await getGuaranteeFn({ bookingId: bookingIdParam, token: tokenParam });
                 const info = res.data;
                 if (!info || !info.ok) {
                     showError('Reservation could not be verified.');
@@ -219,7 +554,6 @@
                 $('cardholder-name').value = info.guestFullName || '';
 
                 if (!mountStripeCard(info.publishableKey)) return;
-
                 updateSavedBanner(info.stripeCard);
 
                 $('state-loading').classList.add('hidden');
@@ -228,57 +562,636 @@
             } catch (err) {
                 showError(err?.message || 'Unable to verify reservation link.');
             }
+
+            $('btn-replace-card')?.addEventListener('click', () => {
+                $('saved-card-banner').classList.add('hidden');
+                $('card-form').classList.remove('hidden');
+            });
+
+            $('card-form')?.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                if (!stripeInstance || !cardElement || !currentSummary) return;
+
+                const btn = $('submit-card-btn');
+                const errEl = $('card-errors');
+                errEl.classList.add('hidden');
+                btn.disabled = true;
+                btn.textContent = 'Saving Card Securely...';
+
+                try {
+                    const createIntentFn = httpsCallable(functions, 'createBookingSetupIntent');
+                    const intentRes = await createIntentFn({ bookingId: bookingIdParam, token: tokenParam });
+                    const clientSecret = intentRes.data?.clientSecret;
+                    if (!clientSecret) throw new Error('Failed to initialize Stripe card verification.');
+
+                    const holderName = $('cardholder-name').value.trim() || currentSummary.guestFullName || 'Guest';
+                    const { setupIntent, error } = await stripeInstance.confirmCardSetup(clientSecret, {
+                        payment_method: {
+                            card: cardElement,
+                            billing_details: { name: holderName }
+                        }
+                    });
+                    if (error) throw new Error(error.message);
+
+                    const completeFn = httpsCallable(functions, 'completeBookingCardSetup');
+                    const doneRes = await completeFn({
+                        bookingId: bookingIdParam,
+                        token: tokenParam,
+                        setupIntentId: setupIntent.id
+                    });
+
+                    updateSavedBanner(doneRes.data?.stripeCard);
+                    if (window.lucide) window.lucide.createIcons();
+                } catch (err) {
+                    errEl.textContent = err?.message || 'Could not save card. Please check card details.';
+                    errEl.classList.remove('hidden');
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = 'Save Card Guarantee';
+                }
+            });
         }
 
-        $('btn-replace-card')?.addEventListener('click', () => {
-            $('saved-card-banner').classList.add('hidden');
-            $('card-form').classList.remove('hidden');
-        });
+        // ==================================================================
+        // MODE 2: MULTI-PROPERTY DIRECT BOOKING ENGINE
+        // ==================================================================
+        let catalog = [];
+        let activePropertyId = '';
+        let activeAvailability = null;
+        let selectedOffer = null; // { category, unitCount, ratePlanPolicy, perUnitPrice, totalPrice, currency }
+        let unitSelections = {}; // category -> count
+        let confirmedBooking = null; // { bookingId, guaranteeToken, summary }
+        let confStripe = null;
+        let confCardEl = null;
 
-        $('card-form')?.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            if (!stripeInstance || !cardElement || !currentSummary) return;
+        function resolvePropParam(rawP, props) {
+            if (!rawP || !props.length) return '';
+            const clean = rawP.trim().toLowerCase();
+            const match = props.find(p =>
+                p.id.toLowerCase() === clean ||
+                (p.short && p.short.toLowerCase() === clean) ||
+                (p.name && p.name.toLowerCase().includes(clean)) ||
+                p.id.toLowerCase().includes(clean)
+            );
+            return match ? match.id : '';
+        }
 
-            const btn = $('submit-card-btn');
-            const errEl = $('card-errors');
-            errEl.classList.add('hidden');
-            btn.disabled = true;
-            btn.textContent = 'Saving Card Securely...';
-
+        function updateUrlState() {
             try {
-                const createIntentFn = httpsCallable(functions, 'createBookingSetupIntent');
-                const intentRes = await createIntentFn({ bookingId, token });
-                const clientSecret = intentRes.data?.clientSecret;
-                if (!clientSecret) throw new Error('Failed to initialize Stripe card verification.');
+                if (window.location.protocol === 'blob:') return;
+                const url = new URL(window.location.href);
+                const prop = catalog.find(p => p.id === activePropertyId);
+                if (prop) url.searchParams.set('p', (prop.short || prop.id).toLowerCase());
+                const cIn = $('search-in')?.value;
+                const cOut = $('search-out')?.value;
+                const pax = $('search-pax')?.value;
+                if (cIn) url.searchParams.set('in', cIn);
+                if (cOut) url.searchParams.set('out', cOut);
+                if (pax) url.searchParams.set('pax', pax);
+                window.history.replaceState({}, '', url.toString());
+            } catch (_) {}
+        }
 
-                const holderName = $('cardholder-name').value.trim() || currentSummary.guestFullName || 'Guest';
-                const { setupIntent, error } = await stripeInstance.confirmCardSetup(clientSecret, {
-                    payment_method: {
-                        card: cardElement,
-                        billing_details: { name: holderName }
+        function renderPropertyHeaderAndTabs() {
+            const tabsEl = $('prop-tabs');
+            const selEl = $('search-prop');
+
+            if (selEl) {
+                selEl.innerHTML = catalog.map(p =>
+                    `<option value="${escHtml(p.id)}" ${p.id === activePropertyId ? 'selected' : ''}>${escHtml(p.name)}</option>`
+                ).join('');
+            }
+
+            if (tabsEl) {
+                tabsEl.innerHTML = catalog.map(p => {
+                    const isActive = p.id === activePropertyId;
+                    return `<button type="button" data-prop-id="${escHtml(p.id)}" class="prop-tab-btn px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        isActive
+                            ? 'bg-stone-900 text-white'
+                            : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100'
+                    }">${escHtml(p.name)}</button>`;
+                }).join('');
+
+                tabsEl.querySelectorAll('.prop-tab-btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const pid = btn.getAttribute('data-prop-id');
+                        if (pid && pid !== activePropertyId) {
+                            activePropertyId = pid;
+                            selectedOffer = null;
+                            renderPropertyHeaderAndTabs();
+                            runAvailabilitySearch();
+                        }
+                    });
+                });
+            }
+
+            const activeProp = catalog.find(p => p.id === activePropertyId);
+            if (activeProp) {
+                document.title = `Book Direct | ${activeProp.name}`;
+                $('hero-prop-title').textContent = activeProp.name;
+                $('hero-prop-sub').textContent = activeProp.tagline || activeProp.description || 'Real-time availability, instant booking confirmation, and lowest direct rates.';
+                const logoStr = String(activeProp.logoUrl || '').trim();
+                if (/^(https?:\/\/|data:image\/|\.\.?\/)/i.test(logoStr)) {
+                    $('hdr-logo').src = logoStr;
+                } else {
+                    $('hdr-logo').src = '../gfx/WWicon.png';
+                }
+
+                const metaLines = [];
+                if (activeProp.address) metaLines.push(`<div>${escHtml(activeProp.address)}</div>`);
+                metaLines.push(`<div>Check-in ${escHtml(activeProp.checkInTime || '14:00')} · Check-out ${escHtml(activeProp.checkOutTime || '11:00')}</div>`);
+                if (activeProp.phone || activeProp.email) {
+                    metaLines.push(`<div>${[activeProp.phone, activeProp.email].filter(Boolean).map(escHtml).join(' · ')}</div>`);
+                }
+                $('hero-prop-meta').innerHTML = metaLines.join('');
+                $('footer-contact').textContent = [activeProp.name, activeProp.email || activeProp.phone].filter(Boolean).join(' · ') || 'Live Direct Reservations';
+            }
+        }
+
+        function renderCheckoutSummary() {
+            const emptyEl = $('checkout-empty');
+            const formEl = $('direct-checkout-form');
+
+            if (!selectedOffer || !activeAvailability) {
+                emptyEl.classList.remove('hidden');
+                formEl.classList.add('hidden');
+                return;
+            }
+
+            emptyEl.classList.add('hidden');
+            formEl.classList.remove('hidden');
+
+            const prop = activeAvailability.property;
+            const nights = activeAvailability.nights || 1;
+            const unitLabel = selectedOffer.unitCount > 1 ? `${selectedOffer.unitCount}× ` : '';
+
+            $('sel-cat-title').textContent = `${unitLabel}${selectedOffer.category}`;
+            $('sel-total-price').textContent = formatCurrency(selectedOffer.totalPrice, prop.currency, true);
+            $('sel-nights-label').textContent = `${nights} Night${nights === 1 ? '' : 's'}`;
+            $('sel-prop-name').textContent = prop.name;
+            $('sel-dates').textContent = `${activeAvailability.checkIn} → ${activeAvailability.checkOut}`;
+            $('sel-plan-label').textContent = selectedOffer.ratePlanPolicy === 'REF'
+                ? 'Flexible Refundable'
+                : (selectedOffer.usingEventRate ? 'Direct Event Rate (Non-Ref)' : 'Direct Best Rate (Non-Ref)');
+        }
+
+        function renderRoomsList() {
+            const listEl = $('rooms-list');
+            if (!activeAvailability) return;
+
+            const prop = activeAvailability.property;
+            const nights = activeAvailability.nights || 1;
+            const categories = activeAvailability.categories || [];
+
+            $('avail-heading').textContent = `${prop.name} — Room & Bed Options`;
+            $('avail-sub').textContent = `${activeAvailability.checkIn} to ${activeAvailability.checkOut} · ${nights} Night${nights === 1 ? '' : 's'} · ${activeAvailability.pax} Guest${activeAvailability.pax === 1 ? '' : 's'}`;
+
+            if (categories.length === 0) {
+                listEl.innerHTML = `<div class="bg-white rounded-xl border border-stone-200 p-6 text-center text-sm text-stone-500">No active room categories found for this property.</div>`;
+                return;
+            }
+
+            listEl.innerHTML = categories.map((cat, idx) => {
+                const maxAvail = Math.max(0, cat.availableUnits || 0);
+                const maxSelect = Math.min(maxAvail, 8);
+                const defaultQty = Math.min(Math.max(1, cat.unitsSuggested || 1), Math.max(1, maxSelect));
+                const qty = unitSelections[cat.category] && unitSelections[cat.category] <= maxSelect
+                    ? unitSelections[cat.category]
+                    : defaultQty;
+                unitSelections[cat.category] = qty;
+
+                const isSelectedNonRef = selectedOffer && selectedOffer.category === cat.category && selectedOffer.ratePlanPolicy === 'NON_REF';
+                const isSelectedRef = selectedOffer && selectedOffer.category === cat.category && selectedOffer.ratePlanPolicy === 'REF';
+
+                const nonRefMulti = cat.nonRefTotal !== null ? cat.nonRefTotal * qty : null;
+                const refMulti = cat.refTotal !== null ? cat.refTotal * qty : null;
+                const compareMulti = (cat.stdCompareTotal !== null && cat.nonRefTotal !== null && cat.stdCompareTotal > cat.nonRefTotal)
+                    ? cat.stdCompareTotal * qty
+                    : null;
+
+                const needMinStayAdjust = cat.availableUnits > 0 && !cat.restrictions?.stop && !cat.restrictions?.cta && (cat.restrictions?.maxMinStay || 0) > nights;
+
+                const availBadge = cat.availableUnits > 0
+                    ? `<span class="text-xs font-bold ${cat.availableUnits <= 2 ? 'text-amber-700' : 'text-emerald-800'} tabular-nums">${cat.availableUnits} ${escHtml(cat.unitLabel)}${cat.availableUnits === 1 ? '' : 's'} left</span>`
+                    : `<span class="text-xs font-bold text-rose-700">Sold Out</span>`;
+
+                return `
+                <article class="bg-white rounded-xl border ${isSelectedNonRef || isSelectedRef ? 'border-emerald-700 ring-1 ring-emerald-700' : 'border-stone-200'} shadow-sm overflow-hidden transition-colors">
+                    <div class="p-4 sm:p-5 space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div class="flex items-start gap-3.5 min-w-0">
+                                ${cat.photoUrl ? `<img src="${escHtml(cat.photoUrl)}" alt="${escHtml(cat.category)}" class="w-20 h-20 rounded-lg object-cover border border-stone-200 shrink-0">` : ''}
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <h3 class="text-base font-extrabold text-stone-900 tracking-tight">${escHtml(cat.category)}</h3>
+                                        ${cat.usingEventRate ? `<span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-extrabold uppercase tracking-wider">Event Pricing</span>` : ''}
+                                    </div>
+                                    <div class="text-xs text-stone-500 font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
+                                        <span>Max ${cat.maxOccupancy} guest${cat.maxOccupancy === 1 ? '' : 's'} per ${escHtml(cat.unitLabel.toLowerCase())}</span>
+                                        <span>·</span>
+                                        ${availBadge}
+                                    </div>
+                                    ${cat.description ? `<p class="text-xs text-stone-600 leading-relaxed pt-1">${escHtml(cat.description)}</p>` : ''}
+                                </div>
+                            </div>
+
+                            ${cat.bookable ? `
+                            <div class="flex items-center gap-2 shrink-0 self-start">
+                                <label for="qty-${idx}" class="text-[11px] font-bold uppercase text-stone-500">${escHtml(cat.unitLabel)}s</label>
+                                <select id="qty-${idx}" data-cat="${escHtml(cat.category)}" class="unit-qty-select h-9 px-2.5 rounded-lg bg-stone-50 border border-stone-300 text-xs font-extrabold text-stone-900 cursor-pointer outline-none focus:ring-2 focus:ring-emerald-600">
+                                    ${Array.from({ length: maxSelect }, (_, i) => i + 1).map(n =>
+                                        `<option value="${n}" ${n === qty ? 'selected' : ''}>${n}</option>`
+                                    ).join('')}
+                                </select>
+                            </div>` : ''}
+                        </div>
+
+                        ${cat.bookable ? `
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-stone-100">
+                            <!-- Rate 1: Direct Non-Refundable -->
+                            <button type="button" data-cat="${escHtml(cat.category)}" data-policy="NON_REF" class="select-rate-btn text-left p-3 rounded-lg border transition-all cursor-pointer ${
+                                isSelectedNonRef
+                                    ? 'bg-emerald-900 text-white border-emerald-900 shadow-sm'
+                                    : 'bg-stone-50 hover:bg-emerald-50/60 border-stone-200 hover:border-emerald-600'
+                            }">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div>
+                                        <div class="text-xs font-extrabold ${isSelectedNonRef ? 'text-white' : 'text-stone-900'}">Direct Best Rate</div>
+                                        <div class="text-[11px] font-medium ${isSelectedNonRef ? 'text-emerald-200' : 'text-stone-500'}">Non-refundable · Instant confirm</div>
+                                    </div>
+                                    <div class="text-right tabular-nums shrink-0">
+                                        ${compareMulti !== null ? `<div class="text-[11px] line-through ${isSelectedNonRef ? 'text-emerald-300' : 'text-stone-400'}">${formatCurrency(compareMulti, prop.currency, true)}</div>` : ''}
+                                        <div class="text-sm font-extrabold ${isSelectedNonRef ? 'text-white' : 'text-emerald-900'}">${formatCurrency(nonRefMulti, prop.currency, true)}</div>
+                                        <div class="text-[10px] ${isSelectedNonRef ? 'text-emerald-200' : 'text-stone-500'}">${formatCurrency(cat.avgNightlyNonRef, prop.currency, true)}/night</div>
+                                    </div>
+                                </div>
+                            </button>
+
+                            <!-- Rate 2: Flexible Refundable -->
+                            ${refMulti !== null ? `
+                            <button type="button" data-cat="${escHtml(cat.category)}" data-policy="REF" class="select-rate-btn text-left p-3 rounded-lg border transition-all cursor-pointer ${
+                                isSelectedRef
+                                    ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                                    : 'bg-stone-50 hover:bg-stone-100 border-stone-200 hover:border-stone-400'
+                            }">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div>
+                                        <div class="text-xs font-extrabold ${isSelectedRef ? 'text-white' : 'text-stone-900'}">Flexible Rate</div>
+                                        <div class="text-[11px] font-medium ${isSelectedRef ? 'text-stone-300' : 'text-stone-500'}">Free cancellation policy</div>
+                                    </div>
+                                    <div class="text-right tabular-nums shrink-0">
+                                        <div class="text-sm font-extrabold ${isSelectedRef ? 'text-white' : 'text-stone-900'}">${formatCurrency(refMulti, prop.currency, true)}</div>
+                                        <div class="text-[10px] ${isSelectedRef ? 'text-stone-300' : 'text-stone-500'}">${formatCurrency(cat.avgNightlyRef, prop.currency, true)}/night</div>
+                                    </div>
+                                </div>
+                            </button>` : ''}
+                        </div>
+                        ` : `
+                        <div class="pt-2 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span class="font-semibold text-stone-600">${escHtml(cat.restrictionReason || 'Unavailable for selected dates')}</span>
+                            ${needMinStayAdjust ? `
+                            <button type="button" data-minstay="${cat.restrictions.maxMinStay}" class="adjust-minstay-btn px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer">
+                                Switch to ${cat.restrictions.maxMinStay} Nights
+                            </button>` : ''}
+                        </div>
+                        `}
+                    </div>
+                </article>`;
+            }).join('');
+
+            // Wire quantity steppers
+            listEl.querySelectorAll('.unit-qty-select').forEach(sel => {
+                sel.addEventListener('change', () => {
+                    const cat = sel.getAttribute('data-cat');
+                    const qty = Math.max(1, parseInt(sel.value, 10) || 1);
+                    unitSelections[cat] = qty;
+                    if (selectedOffer && selectedOffer.category === cat) {
+                        const catObj = categories.find(c => c.category === cat);
+                        if (catObj) {
+                            const perUnit = selectedOffer.ratePlanPolicy === 'REF' ? catObj.refTotal : catObj.nonRefTotal;
+                            selectedOffer.unitCount = qty;
+                            selectedOffer.totalPrice = perUnit * qty;
+                            renderCheckoutSummary();
+                        }
+                    }
+                    renderRoomsList();
+                });
+            });
+
+            // Wire rate selection buttons
+            listEl.querySelectorAll('.select-rate-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const catName = btn.getAttribute('data-cat');
+                    const policy = btn.getAttribute('data-policy') === 'REF' ? 'REF' : 'NON_REF';
+                    const catObj = categories.find(c => c.category === catName);
+                    if (!catObj || !catObj.bookable) return;
+                    const qty = unitSelections[catName] || 1;
+                    const perUnit = policy === 'REF' ? catObj.refTotal : catObj.nonRefTotal;
+                    selectedOffer = {
+                        category: catName,
+                        unitCount: qty,
+                        ratePlanPolicy: policy,
+                        usingEventRate: catObj.usingEventRate,
+                        perUnitPrice: perUnit,
+                        totalPrice: perUnit * qty,
+                        currency: prop.currency
+                    };
+                    renderRoomsList();
+                    renderCheckoutSummary();
+                    if (window.innerWidth < 1024) {
+                        $('direct-checkout-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }
                 });
-                if (error) throw new Error(error.message);
+            });
 
-                const completeFn = httpsCallable(functions, 'completeBookingCardSetup');
-                const doneRes = await completeFn({
-                    bookingId,
-                    token,
-                    setupIntentId: setupIntent.id
+            // Wire minimum stay quick-adjust buttons
+            listEl.querySelectorAll('.adjust-minstay-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const reqNights = parseInt(btn.getAttribute('data-minstay'), 10) || 2;
+                    const cIn = $('search-in').value;
+                    if (cIn) {
+                        $('search-out').value = addDaysYmd(cIn, reqNights);
+                        runAvailabilitySearch();
+                    }
                 });
+            });
 
-                updateSavedBanner(doneRes.data?.stripeCard);
-                if (window.lucide) window.lucide.createIcons();
-            } catch (err) {
-                errEl.textContent = err?.message || 'Could not save card. Please check card details.';
-                errEl.classList.remove('hidden');
-            } finally {
-                btn.disabled = false;
-                btn.textContent = 'Save Card Guarantee';
+            if (window.lucide) window.lucide.createIcons();
+        }
+
+        async function runAvailabilitySearch() {
+            const cIn = $('search-in')?.value;
+            const cOut = $('search-out')?.value;
+            const pax = Math.max(1, parseInt($('search-pax')?.value, 10) || 1);
+            if (!activePropertyId || !cIn || !cOut) return;
+
+            $('direct-error').classList.add('hidden');
+            if (cOut <= cIn) {
+                $('direct-error-text').textContent = 'Check-out date must be after check-in date.';
+                $('direct-error').classList.remove('hidden');
+                return;
             }
-        });
 
-        boot();
+            updateUrlState();
+            $('direct-confirmed').classList.add('hidden');
+            $('direct-workspace').classList.add('hidden');
+            $('direct-loading').classList.remove('hidden');
+
+            try {
+                const availFn = httpsCallable(functions, 'getDirectBookingAvailability');
+                const res = await availFn({
+                    propertyId: activePropertyId,
+                    checkIn: cIn,
+                    checkOut: cOut,
+                    pax
+                });
+                activeAvailability = res.data;
+                // Clear selection if category is no longer bookable
+                if (selectedOffer) {
+                    const matched = activeAvailability.categories.find(c => c.category === selectedOffer.category);
+                    if (!matched || !matched.bookable) selectedOffer = null;
+                    else {
+                        const qty = Math.min(selectedOffer.unitCount, matched.availableUnits);
+                        const perUnit = selectedOffer.ratePlanPolicy === 'REF' ? matched.refTotal : matched.nonRefTotal;
+                        selectedOffer.unitCount = qty;
+                        selectedOffer.totalPrice = perUnit * qty;
+                        unitSelections[matched.category] = qty;
+                    }
+                }
+
+                $('direct-loading').classList.add('hidden');
+                $('direct-workspace').classList.remove('hidden');
+                renderRoomsList();
+                renderCheckoutSummary();
+            } catch (err) {
+                $('direct-loading').classList.add('hidden');
+                $('direct-error-text').textContent = err?.message || 'Unable to load availability right now. Please try again.';
+                $('direct-error').classList.remove('hidden');
+            }
+            if (window.lucide) window.lucide.createIcons();
+        }
+
+        function showConfirmationScreen(result) {
+            confirmedBooking = result;
+            const sum = result.summary;
+
+            $('direct-workspace').classList.add('hidden');
+            $('direct-confirmed').classList.remove('hidden');
+            $('conf-prop-name').textContent = sum.propertyName;
+            $('conf-bookid').textContent = `#${sum.bookId}`;
+            $('conf-ref-inline').textContent = `#${sum.bookId}`;
+            $('conf-guest').textContent = sum.guestFullName;
+            $('conf-in').textContent = sum.checkIn;
+            $('conf-out').textContent = sum.checkOut;
+            $('conf-room').textContent = `${sum.bookedType} · ${sum.ratePolicy}`;
+            $('conf-total').textContent = formatCurrency(sum.totalPrice, sum.currency, true);
+
+            const stripeSection = $('conf-stripe-section');
+            if (sum.publishableKey && window.Stripe) {
+                stripeSection.classList.remove('hidden');
+                $('conf-card-saved').classList.add('hidden');
+                $('conf-card-form').classList.remove('hidden');
+                $('conf-cardholder-name').value = sum.guestFullName || '';
+
+                if (!confStripe) confStripe = window.Stripe(sum.publishableKey);
+                if (confCardEl) {
+                    try { confCardEl.unmount(); } catch (_) {}
+                }
+                const elements = confStripe.elements();
+                confCardEl = elements.create('card', {
+                    hidePostalCode: true,
+                    style: {
+                        base: { color: '#1c1917', fontSize: '14px', '::placeholder': { color: '#a8a29e' } },
+                        invalid: { color: '#e11d48', iconColor: '#e11d48' }
+                    }
+                });
+                confCardEl.mount('#conf-card-element');
+                confCardEl.on('change', ev => {
+                    const errEl = $('conf-card-errors');
+                    if (ev.error) {
+                        errEl.textContent = ev.error.message;
+                        errEl.classList.remove('hidden');
+                    } else {
+                        errEl.textContent = '';
+                        errEl.classList.add('hidden');
+                    }
+                });
+            } else {
+                stripeSection.classList.add('hidden');
+            }
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (window.lucide) window.lucide.createIcons();
+        }
+
+        async function bootDirectBookingEngine() {
+            $('direct-mode').classList.remove('hidden');
+            if (window.lucide) window.lucide.createIcons();
+
+            const today = getTodayYmd();
+            const urlIn = params.get('in');
+            const urlOut = params.get('out');
+            const urlPax = params.get('pax');
+
+            const cInEl = $('search-in');
+            const cOutEl = $('search-out');
+            const paxEl = $('search-pax');
+
+            cInEl.min = today;
+            cInEl.value = (urlIn && /^\d{4}-\d{2}-\d{2}$/.test(urlIn) && urlIn >= today) ? urlIn : today;
+            cOutEl.min = addDaysYmd(cInEl.value, 1);
+            cOutEl.value = (urlOut && /^\d{4}-\d{2}-\d{2}$/.test(urlOut) && urlOut > cInEl.value) ? urlOut : addDaysYmd(cInEl.value, 2);
+            if (urlPax) paxEl.value = Math.max(1, Math.min(20, parseInt(urlPax, 10) || 1));
+
+            cInEl.addEventListener('change', () => {
+                if (!cInEl.value) return;
+                cOutEl.min = addDaysYmd(cInEl.value, 1);
+                if (!cOutEl.value || cOutEl.value <= cInEl.value) {
+                    cOutEl.value = addDaysYmd(cInEl.value, 2);
+                }
+            });
+
+            $('search-prop').addEventListener('change', () => {
+                activePropertyId = $('search-prop').value;
+                selectedOffer = null;
+                renderPropertyHeaderAndTabs();
+                runAvailabilitySearch();
+            });
+
+            $('search-form').addEventListener('submit', (e) => {
+                e.preventDefault();
+                runAvailabilitySearch();
+            });
+
+            $('book-another-btn').addEventListener('click', () => {
+                selectedOffer = null;
+                confirmedBooking = null;
+                runAvailabilitySearch();
+            });
+
+            $('direct-checkout-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                if (!selectedOffer || !activeAvailability) return;
+
+                const btn = $('confirm-booking-btn');
+                const errEl = $('checkout-form-error');
+                errEl.classList.add('hidden');
+                btn.disabled = true;
+                btn.textContent = 'Confirming Reservation...';
+
+                try {
+                    const createFn = httpsCallable(functions, 'createDirectBooking');
+                    const res = await createFn({
+                        propertyId: activeAvailability.property.id,
+                        checkIn: activeAvailability.checkIn,
+                        checkOut: activeAvailability.checkOut,
+                        category: selectedOffer.category,
+                        unitCount: selectedOffer.unitCount,
+                        pax: activeAvailability.pax,
+                        ratePlanPolicy: selectedOffer.ratePlanPolicy,
+                        firstName: $('g-first').value.trim(),
+                        lastName: $('g-last').value.trim(),
+                        email: $('g-email').value.trim(),
+                        phone: $('g-phone').value.trim(),
+                        country: $('g-country').value.trim(),
+                        eta: $('g-eta').value.trim(),
+                        notes: $('g-notes').value.trim(),
+                        bookingBaseUrl: window.location.href.split('?')[0]
+                    });
+
+                    if (!res.data?.ok) {
+                        throw new Error('Could not complete reservation.');
+                    }
+                    showConfirmationScreen(res.data);
+                } catch (err) {
+                    errEl.textContent = err?.message || 'Reservation could not be confirmed. Please review your details or refresh rates.';
+                    errEl.classList.remove('hidden');
+                } finally {
+                    btn.disabled = false;
+                    btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Confirm Direct Reservation</span>`;
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            });
+
+            $('conf-card-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                if (!confStripe || !confCardEl || !confirmedBooking) return;
+
+                const btn = $('conf-submit-card-btn');
+                const errEl = $('conf-card-errors');
+                errEl.classList.add('hidden');
+                btn.disabled = true;
+                btn.textContent = 'Saving Card...';
+
+                try {
+                    const createIntentFn = httpsCallable(functions, 'createBookingSetupIntent');
+                    const intentRes = await createIntentFn({
+                        bookingId: confirmedBooking.bookingId,
+                        token: confirmedBooking.guaranteeToken
+                    });
+                    const clientSecret = intentRes.data?.clientSecret;
+                    if (!clientSecret) throw new Error('Unable to initialize Stripe guarantee.');
+
+                    const holderName = $('conf-cardholder-name').value.trim() || confirmedBooking.summary.guestFullName || 'Guest';
+                    const { setupIntent, error } = await confStripe.confirmCardSetup(clientSecret, {
+                        payment_method: {
+                            card: confCardEl,
+                            billing_details: { name: holderName }
+                        }
+                    });
+                    if (error) throw new Error(error.message);
+
+                    const completeFn = httpsCallable(functions, 'completeBookingCardSetup');
+                    const doneRes = await completeFn({
+                        bookingId: confirmedBooking.bookingId,
+                        token: confirmedBooking.guaranteeToken,
+                        setupIntentId: setupIntent.id
+                    });
+
+                    const card = doneRes.data?.stripeCard;
+                    const expStr = (card?.expMonth && card?.expYear) ? ` (Exp ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)})` : '';
+                    $('conf-card-saved-text').textContent = card?.last4
+                        ? `${String(card.brand || 'CARD').toUpperCase()} •••• ${card.last4}${expStr} safely stored with Stripe.`
+                        : 'Your guarantee card is safely stored on file.';
+                    $('conf-card-form').classList.add('hidden');
+                    $('conf-card-saved').classList.remove('hidden');
+                } catch (err) {
+                    errEl.textContent = err?.message || 'Card could not be saved.';
+                    errEl.classList.remove('hidden');
+                } finally {
+                    btn.disabled = false;
+                    btn.innerHTML = `<i data-lucide="shield-check" class="w-4 h-4"></i><span>Save Card Guarantee</span>`;
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            });
+
+            try {
+                const catalogFn = httpsCallable(functions, 'getDirectBookingCatalog');
+                const res = await catalogFn();
+                catalog = res.data?.properties || [];
+                if (catalog.length === 0) {
+                    $('direct-loading').classList.add('hidden');
+                    $('direct-error-text').textContent = 'No properties are currently open for direct booking.';
+                    $('direct-error').classList.remove('hidden');
+                    return;
+                }
+
+                const requestedProp = params.get('p') || '';
+                activePropertyId = resolvePropParam(requestedProp, catalog) || catalog[0].id;
+                renderPropertyHeaderAndTabs();
+                await runAvailabilitySearch();
+            } catch (err) {
+                $('direct-loading').classList.add('hidden');
+                $('direct-error-text').textContent = err?.message || 'Unable to load booking engine.';
+                $('direct-error').classList.remove('hidden');
+            }
+        }
+
+        if (isGuaranteeMode) {
+            bootGuaranteeMode();
+        } else {
+            bootDirectBookingEngine();
+        }
     </script>
 </body>
 </html>

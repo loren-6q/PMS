@@ -185,20 +185,18 @@ export const ChannexClient = {
         });
 
         // Primary base plans only (excludes derived LOS plans so the main matrix stays clean)
-        const ratePlans = propPlans.filter(p => {
+        const isPlanDerived = (p) => {
             const attr = p.attributes || {};
             const rel = p.relationships || {};
             const hasParent = !!(rel.parent_rate_plan?.data?.id || attr.parent_rate_plan_id);
-            return !hasParent && !attr.is_derived;
-        });
+            const isDerivedMode = attr.rate_mode === 'derived' || attr.rate_mode === 'cascade';
+            return hasParent || !!attr.is_derived || isDerivedMode;
+        };
+
+        const ratePlans = propPlans.filter(p => !isPlanDerived(p));
 
         // Derived plans (e.g. Weekly / Monthly LOS plans) managed separately
-        const derivedRatePlans = propPlans.filter(p => {
-            const attr = p.attributes || {};
-            const rel = p.relationships || {};
-            const hasParent = !!(rel.parent_rate_plan?.data?.id || attr.parent_rate_plan_id);
-            return hasParent || !!attr.is_derived;
-        });
+        const derivedRatePlans = propPlans.filter(p => isPlanDerived(p));
 
         return { rooms, ratePlans, derivedRatePlans, policies, channels };
     },
@@ -768,7 +766,9 @@ export async function pushToChannexAPI(btnOrMode, modeArg = 'delta') {
                 // Explicitly send defaults (1 / 0 / false) when cleared so Channex never retains stale restrictions
                 const { min: minS, min_arr: minArr } = resolveMinPair();
                 item.min_stay_arrival = (minArr !== null && minArr !== "") ? (parseInt(String(minArr), 10) || 1) : 1;
-                item.min_stay_through = (minS !== null && minS !== "") ? (parseInt(String(minS), 10) || 1) : 1;
+                const baseMinThrough = (minS !== null && minS !== "") ? (parseInt(String(minS), 10) || 1) : 1;
+                const losMinFloor = (plan.isLos && parseInt(plan.losMinNights, 10) > 1) ? parseInt(plan.losMinNights, 10) : 1;
+                item.min_stay_through = Math.max(baseMinThrough, losMinFloor);
 
                 const maxS = getRestrVal('max');
                 item.max_stay = (maxS !== null && maxS !== "") ? (parseInt(String(maxS), 10) || 0) : 0;

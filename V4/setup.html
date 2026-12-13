@@ -127,6 +127,122 @@
                 </div>
             </div>
 
+            <!-- Guest Email, Gmail Connection & Message Templates Card -->
+            <div class="setup-card setup-card-blue">
+                <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-prop-email-setup', 'chev-prop-email-setup')">
+                    <div>
+                        <h2 class="setup-card-title text-indigo-950">
+                            <i data-lucide="mail" class="text-indigo-600" size="15"></i> Guest Email, Gmail Connection &amp; Message Templates
+                        </h2>
+                        <span class="setup-card-subtitle">Connect this property's Gmail/Workspace login, customize reusable guest templates, and choose Booking.com plain-text fallbacks.</span>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <span id="smtp-saved-badge" class="px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase border bg-slate-100 text-slate-600 border-slate-300">Gmail: Not Set</span>
+                        <i data-lucide="chevron-down" id="chev-prop-email-setup" size="14" class="text-indigo-700 transition-transform"></i>
+                    </div>
+                </div>
+
+                <div id="sec-prop-email-setup" class="p-3 space-y-3 text-xs">
+                    <!-- Exact Where-To-Set-Up Guide -->
+                    <div class="border border-indigo-200 bg-indigo-50/70 rounded-lg overflow-hidden">
+                        <button type="button" onclick="window.toggleCardSection('sec-email-guide-body', 'chev-email-guide')" class="w-full px-3 py-2 flex items-center justify-between text-left text-[11px] font-black text-indigo-900 hover:bg-indigo-100/60 cursor-pointer">
+                            <span class="flex items-center gap-1.5"><i data-lucide="help-circle" size="13" class="text-indigo-600"></i> Where to set up Gmail &amp; Booking.com (Step-by-Step Guide)</span>
+                            <i data-lucide="chevron-down" id="chev-email-guide" size="13" style="transform: rotate(-90deg);" class="text-indigo-600 transition-transform"></i>
+                        </button>
+                        <div id="sec-email-guide-body" class="hidden px-3 pb-3 pt-1 text-[11px] text-slate-700 space-y-1.5 border-t border-indigo-200/80" style="display: none;">
+                            <div><strong>1. Google Account (<span class="font-mono text-indigo-800">myaccount.google.com</span>):</strong> Sign in with your Workspace account &rarr; <strong>Security</strong> &rarr; turn ON <strong>2-Step Verification</strong> &rarr; open <strong>App passwords</strong> &rarr; create one named <span class="font-mono bg-white px-1 rounded border">PMS</span> and copy the 16-character password.</div>
+                            <div><strong>2. Gmail Web (<span class="font-mono text-indigo-800">mail.google.com</span>)</strong> <em>(required so Google keeps <span class="font-mono">info+[code]@yourdomain</span> as the From address instead of rewriting it):</em> Top-right ⚙️ Gear &rarr; <strong>See all settings</strong> &rarr; <strong>Accounts</strong> (or <em>Accounts and Import</em>) &rarr; under <em>Send mail as</em>, click <strong>Add another email address</strong> &rarr; add <span class="font-mono bg-white px-1 rounded border">info+wet@wildandwandering.com</span> (and each property code) with <strong>Treat as an alias</strong> checked.</div>
+                            <div><strong>3. Right Here in Setup Wizard (<span class="font-mono text-indigo-800">setup.html &rarr; Step 1</span>):</strong> Enter your Gmail address + 16-char App Password below, click <strong>Save Gmail &amp; Send Test</strong>, then create your message templates.</div>
+                            <div><strong>4. Booking.com Extranet (<span class="font-mono text-indigo-800">admin.booking.com</span>)</strong> <em>(only needed for <span class="font-mono">@guest.booking.com</span> aliases):</em> Account menu &rarr; <strong>Messaging preferences / Messaging security</strong> &rarr; <strong>Authorized senders</strong> &rarr; add your domain (<span class="font-mono">wildandwandering.com</span>) or exact <span class="font-mono">info+...</span> addresses. Note: Booking.com blocks HTML &amp; links on alias emails, so templates below automatically strip HTML &amp; links for proxy addresses.</div>
+                        </div>
+                    </div>
+
+                    <!-- Gmail Credentials & Test Bar -->
+                    <div class="border border-slate-200 bg-slate-50 rounded-lg p-2.5 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="text-[10px] font-black uppercase tracking-wider text-slate-600">Gmail / Google Workspace Sending Account</span>
+                            <span class="text-[10px] font-bold text-slate-500">Resolved From: <span id="smtp-from-preview" class="font-mono font-black text-indigo-700">--</span></span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                            <div>
+                                <label class="label-base">Gmail / Workspace Email</label>
+                                <input type="email" id="prop-smtp-user" placeholder="e.g. info@yourdomain.com" oninput="window.updateEmailFromPreview()" class="table-input font-mono font-medium bg-white">
+                            </div>
+                            <div>
+                                <label class="label-base">Google 16-Char App Password</label>
+                                <input type="password" id="prop-smtp-pass" placeholder="xxxx xxxx xxxx xxxx" autocomplete="new-password" class="table-input font-mono font-medium bg-white">
+                            </div>
+                            <div>
+                                <label class="label-base">Sender Email Override (Optional)</label>
+                                <input type="email" id="prop-confirmation-email" placeholder="Auto: info+[code]@domain" oninput="window.updateEmailFromPreview()" class="table-input font-mono font-medium bg-white">
+                            </div>
+                            <div>
+                                <label class="label-base">Direct Booking / Card Link URL</label>
+                                <input type="url" id="prop-booking-engine-url" placeholder="https://.../book.html" class="table-input font-mono font-medium bg-white">
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
+                            <div class="flex items-center gap-1.5 flex-wrap flex-1 min-w-[240px]">
+                                <input type="email" id="prop-smtp-test-to" placeholder="Test recipient email (defaults to Gmail above)" class="table-input font-mono !text-[10.5px] bg-white max-w-[260px]">
+                                <button type="button" id="btn-test-smtp-email" onclick="window.saveAndTestPropertyEmail()" class="btn-setup-continue !text-[10px] !py-1 !px-2.5">
+                                    <i data-lucide="send" size="11"></i> Save Gmail &amp; Send Test
+                                </button>
+                                <button type="button" id="btn-clear-smtp-email" onclick="window.clearSavedSmtpCredentials()" class="px-2 py-1 rounded border border-rose-300 text-rose-600 hover:bg-rose-50 text-[9.5px] font-black uppercase cursor-pointer">
+                                    Clear Saved Gmail
+                                </button>
+                            </div>
+                            <div id="smtp-test-result" class="hidden text-[10.5px] font-bold px-2.5 py-1 rounded border"></div>
+                        </div>
+                    </div>
+
+                    <!-- Auto-Send Option (OFF by default) -->
+                    <div class="border border-slate-200 bg-white rounded-lg p-2.5 space-y-2">
+                        <label class="flex items-center gap-2 cursor-pointer select-none text-[11px] font-black text-slate-800">
+                            <input type="checkbox" id="prop-auto-email-confirm" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                            <span>Automatically send email when a NEW OTA or Direct booking arrives</span>
+                            <span class="text-[9.5px] font-bold text-slate-500">(OFF by default &mdash; turn ON only after your templates &amp; Gmail test pass)</span>
+                        </label>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                            <div>
+                                <label class="label-base">Auto Template: Standard Dates</label>
+                                <select id="prop-auto-tpl-std" class="table-input font-bold"></select>
+                            </div>
+                            <div>
+                                <label class="label-base">Auto Template: Event / Peak Dates</label>
+                                <select id="prop-auto-tpl-evt" class="table-input font-bold"></select>
+                            </div>
+                            <div>
+                                <label class="label-base">Auto Handling: Booking.com / Agoda Aliases</label>
+                                <select id="prop-auto-tpl-ota" class="table-input font-bold"></select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Reusable Message Templates Library -->
+                    <div class="border border-slate-200 bg-white rounded-lg overflow-hidden">
+                        <div class="px-3 py-2 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <span class="text-[10.5px] font-black uppercase text-slate-800">Message Templates Library</span>
+                                <span class="text-[10px] text-slate-500 block">Create separate messages for Peak Events, Non-Peak, Booking.com Plain-Text, Wrong Dates, Cancellations, etc.</span>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="window.loadStarterEmailTemplates()" class="btn-setup-prev !text-[9.5px] !py-1">
+                                    <i data-lucide="sparkles" size="11"></i> Load Example Templates
+                                </button>
+                                <button type="button" onclick="window.addEmailTemplate()" class="btn-setup-add btn-setup-add-indigo">
+                                    <i data-lucide="plus" size="11"></i> + New Template
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-12 min-h-[300px]">
+                            <div id="email-templates-list" class="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/70 p-2 space-y-1 max-h-[420px] overflow-y-auto"></div>
+                            <div id="email-template-editor" class="lg:col-span-8 p-3 space-y-2.5"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Brand Assets Card -->
             <div class="setup-card">
                 <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-prop-logos', 'chev-prop-logos')">

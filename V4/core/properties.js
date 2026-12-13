@@ -106,6 +106,23 @@ export function switchProperty(targetPropId) {
     window.location.href = url.toString();
 }
 
+export function parseChannexList(val) {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string' && val.trim()) {
+        try {
+            const parsed = JSON.parse(val);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (e) {
+            return [];
+        }
+    }
+    return [];
+}
+
+export function serializeChannexList(arr) {
+    return JSON.stringify(Array.isArray(arr) ? arr : []);
+}
+
 /**
  * Formats a canonical dorm bed display label: [Parent Room] № [01..NN].
  */

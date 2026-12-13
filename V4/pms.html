@@ -287,7 +287,19 @@
                 <div id="guest-profile-section" class="bg-slate-50 p-1.5 border-x border-b border-slate-200 rounded-b-md space-y-1.5 mt-0 block">
                     <div class="grid grid-cols-2 gap-1.5"><div><label class="field-label">First Name</label><input type="text" id="first-name" class="input-base uppercase" oninput="window.updateHeaderName()"></div><div><label class="field-label">Last Name</label><input type="text" id="last-name" required class="input-base uppercase" oninput="window.updateHeaderName()"></div></div>
                     <div class="grid grid-cols-2 gap-1.5"><div><label class="field-label">Phone</label><input type="text" id="phone" class="input-base"></div><div><label class="field-label">Country</label><input type="text" id="guest-country" class="input-base" list="country-list" placeholder="Type country..."><datalist id="country-list"></datalist></div></div>
-                    <div><label class="field-label">Email</label><input type="text" id="email" class="input-base" oninput="window.checkEmailProxy(this.value)"></div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-0.5">
+                            <label class="field-label mb-0">Email</label>
+                            <span id="email-sent-status" class="text-[9px] font-bold text-slate-400 truncate"></span>
+                        </div>
+                        <div class="flex items-stretch gap-1">
+                            <input type="text" id="email" class="input-base flex-1 min-w-0" oninput="window.checkEmailProxy(this.value)">
+                            <button type="button" id="btn-send-confirm-email" onclick="window.openSendConfirmationModal()" class="px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-black text-[9.5px] uppercase tracking-wide flex items-center gap-1 shrink-0 shadow-xs transition-colors cursor-pointer" title="Send Booking Confirmation Email">
+                                <i data-lucide="send" size="11" class="shrink-0"></i>
+                                <span>Send</span>
+                            </button>
+                        </div>
+                    </div>
                     <div class="grid grid-cols-3 gap-1 pt-1 border-t border-slate-200 mt-1 unselectable overflow-x-auto no-scrollbar">
                         <div id="email-confirm-btn" class="flex-1 min-w-[80px] multi-state-btn px-0.5 py-1 rounded text-[9px] font-black uppercase border border-slate-300 text-slate-400 whitespace-nowrap" data-state="0" onclick="window.cycleMulti(this, ['CONFIRM: --', 'SENT: FMP', 'SENT: NOT FMP'], ['text-slate-400 border-slate-300', 'bg-blue-100 text-blue-700 border-blue-400', 'bg-slate-200 text-slate-700 border-slate-400'])">CONFIRM: --</div>
                         <div id="email-prepost-btn" class="flex-1 min-w-[80px] multi-state-btn px-0.5 py-1 rounded text-[9px] font-black uppercase border border-slate-300 text-slate-400 whitespace-nowrap" data-state="0" onclick="window.cycleMulti(this, ['PRE/POST: --', 'PRE/POST: SENT', 'PRE/POST: CONF'], ['text-slate-400', 'bg-red-100 text-red-700 border-red-400', 'bg-green-100 text-green-700 border-green-400'])">PRE/POST: --</div>
@@ -545,6 +557,75 @@
             <div class="p-2.5 bg-slate-100 border-t border-slate-200 flex justify-end gap-2">
                 <button type="button" onclick="window.closeModal('stripe-card-modal')" class="btn-modal bg-slate-200 text-slate-700 text-xs !py-1 !px-3 cursor-pointer">Cancel</button>
                 <button type="button" id="stripe-pms-confirm-btn" onclick="window.confirmStripeCardAction()" class="btn-modal bg-indigo-600 hover:bg-indigo-700 text-white text-xs !py-1 !px-4 shadow-sm cursor-pointer">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Send Booking Confirmation / Guest Message Email Modal -->
+    <div id="send-confirm-modal" class="alert-modal-overlay">
+        <div class="bg-white rounded-xl shadow-2xl max-w-xl w-full overflow-hidden border-2 border-slate-800 flex flex-col max-h-[90vh]">
+            <div class="bg-slate-900 p-3 text-white font-bold uppercase flex justify-between items-center text-xs shrink-0">
+                <span class="flex items-center gap-1.5"><i data-lucide="mail" size="14" class="text-indigo-400"></i> Send Guest Email</span>
+                <button type="button" onclick="window.closeModal('send-confirm-modal')" class="text-slate-400 hover:text-white cursor-pointer"><i data-lucide="x" size="16"></i></button>
+            </div>
+            <div class="p-3.5 space-y-2.5 text-xs overflow-y-auto">
+                <div class="bg-slate-50 border border-slate-200 rounded p-2 flex items-center justify-between gap-2 text-[11px]">
+                    <span class="font-bold text-slate-500 uppercase text-[9.5px] shrink-0">From</span>
+                    <span id="confirm-email-from-preview" class="font-mono font-bold text-slate-800 truncate">info@property</span>
+                </div>
+                <div id="confirm-email-smtp-missing" class="hidden p-2 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10.5px] font-bold flex items-center justify-between gap-2">
+                    <span>Gmail is not connected for this property yet. Connect it in Setup Wizard &rarr; Step 1.</span>
+                    <a id="confirm-email-setup-link" href="setup.html#sec-prop-email-setup" class="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[9.5px] font-black uppercase shrink-0 no-underline">Open Setup</a>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="field-label">Recipient Email</label>
+                        <input type="email" id="confirm-email-to" placeholder="guest@example.com" class="input-base font-bold">
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="field-label mb-0">Message Template</label>
+                            <span id="confirm-email-badge-hint" class="text-[9px] font-black uppercase text-indigo-700 truncate"></span>
+                        </div>
+                        <select id="confirm-email-template" class="input-base font-bold cursor-pointer mt-0.5"></select>
+                    </div>
+                </div>
+                <div id="confirm-email-proxy-warn" class="hidden p-2 rounded border text-[10.5px] font-semibold leading-snug"></div>
+                <div>
+                    <label class="field-label">Subject</label>
+                    <input type="text" id="confirm-email-subject" placeholder="Email subject..." class="input-base font-bold">
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-0.5">
+                        <label class="field-label mb-0">Message Body</label>
+                        <span class="text-[9.5px] font-semibold text-slate-400">Editable before sending</span>
+                    </div>
+                    <textarea id="confirm-email-body" rows="7" placeholder="Message text..." class="input-base font-medium leading-relaxed resize-y"></textarea>
+                </div>
+                <div class="space-y-1.5 pt-0.5">
+                    <label class="flex items-center gap-2 p-2 rounded border border-amber-200 bg-amber-50/70 cursor-pointer select-none">
+                        <input type="checkbox" id="confirm-email-plain-only" class="rounded border-amber-400 text-amber-600 focus:ring-amber-500">
+                        <span class="text-[11px] font-bold text-amber-950">Plain Text Only &amp; Strip HTML/Links <span class="font-normal text-amber-800">(Required for Booking.com / Agoda aliases)</span></span>
+                    </label>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <label class="flex items-center gap-2 p-2 rounded border border-slate-200 bg-slate-50 cursor-pointer select-none">
+                            <input type="checkbox" id="confirm-email-include-summary" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                            <span class="text-[10.5px] font-bold text-slate-700">Include Summary Box (HTML)</span>
+                        </label>
+                        <label class="flex items-center gap-2 p-2 rounded border border-slate-200 bg-slate-50 cursor-pointer select-none">
+                            <input type="checkbox" id="confirm-email-include-card" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                            <span class="text-[10.5px] font-bold text-slate-700">Include Stripe Card Link</span>
+                        </label>
+                    </div>
+                </div>
+                <div id="confirm-email-error" class="hidden text-rose-600 bg-rose-50 border border-rose-200 rounded p-2 text-[11px] font-bold"></div>
+            </div>
+            <div class="p-2.5 bg-slate-100 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+                <button type="button" onclick="window.closeModal('send-confirm-modal')" class="btn-modal bg-slate-200 text-slate-700 text-xs !py-1 !px-3 cursor-pointer">Cancel</button>
+                <button type="button" id="confirm-email-send-btn" onclick="window.confirmSendBookingConfirmation()" class="btn-modal bg-indigo-600 hover:bg-indigo-700 text-white text-xs !py-1 !px-4 shadow-sm flex items-center gap-1.5 cursor-pointer">
+                    <i data-lucide="send" size="12"></i>
+                    <span>Send Email</span>
+                </button>
             </div>
         </div>
     </div>

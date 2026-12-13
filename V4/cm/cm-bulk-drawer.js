@@ -105,6 +105,7 @@ function buildBulkRatesTree() {
     const defLeaves = [{ key: 'DEF::BASE', label: 'DEF Non-Ref (Master)', planSig: null }];
     const dirLeaves = [{ key: 'DIR::BASE', label: 'Direct Rate (Master)', planSig: null }];
     const evtLeaves = [];
+    const losLeaves = [];
     const otaByBucket = new Map();
     const otherLeaves = [];
 
@@ -134,7 +135,9 @@ function buildBulkRatesTree() {
         const isEvt = isEventRatePlan(rp);
         const leaf = { key: `PLAN::${planSig}`, label: leafLabel, planSig };
 
-        if (isEvt) {
+        if (rp.isLos) {
+            losLeaves.push(leaf);
+        } else if (isEvt) {
             evtLeaves.push(leaf);
         } else if (ch === 'DEF') {
             defLeaves.push(leaf);
@@ -170,6 +173,9 @@ function buildBulkRatesTree() {
 
     if (otaByBucket.size > 0) {
         groups.push({ id: 'grp-ota', label: 'OTA RATES', shortLabel: 'OTA Rates', leaves: [], subgroups: Array.from(otaByBucket.values()) });
+    }
+    if (losLeaves.length > 0) {
+        groups.push({ id: 'grp-los', label: 'LOS (WEEKLY / MONTHLY)', shortLabel: 'LOS Rates', leaves: losLeaves, subgroups: [] });
     }
     if (evtLeaves.length > 0) {
         groups.push({ id: 'grp-evt', label: 'EVENT RATES (EVT)', shortLabel: 'Event Rates', leaves: evtLeaves, subgroups: [] });

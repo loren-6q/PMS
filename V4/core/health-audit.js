@@ -204,6 +204,25 @@ export function runSystemHealthAudit() {
         }
     });
 
+    // 5. Check Weekly / Monthly Derived Plans Linked to DEF Instead of OTA Rate
+    const activePromosExist = promos.some(p => p && p.active);
+    const hasOtaChanRules = Array.isArray(rules.channelRules) && rules.channelRules.some(cr => cr && cr.code && cr.code !== 'DEF' && cr.code !== 'WEB');
+    const derivedPlans = window.channexDerivedPlans || [];
+    const badDerivedDefs = derivedPlans.filter(dp => {
+        const parentId = dp?.attributes?.parent_rate_plan_id || dp?.relationships?.parent_rate_plan?.data?.id || '';
+        const parentMap = rMap.find(r => r.ratePlanId === parentId);
+        return (!parentMap || !parentMap.channel || parentMap.channel === 'DEF') && (activePromosExist || hasOtaChanRules);
+    });
+    if (badDerivedDefs.length > 0) {
+        issues.push({
+            id: `los_derived_def_${badDerivedDefs.length}`,
+            severity: 'error',
+            title: `${badDerivedDefs.length} Weekly/Monthly Derived Plan(s) Inherit DEF Instead of OTA Rate`,
+            detail: 'Derived plans linked to DEF skip channel markup & promo compensation, causing severe over-discounting. Switch Parent Plan from DEF to your OTA plan (e.g. BDC) in Setup Step 3 or CM → RATES → LOS.',
+            step: 3
+        });
+    }
+
     return issues;
 }
 

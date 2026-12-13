@@ -114,14 +114,6 @@ window.getStaff = () => staff;
 window.getPaid = getPaid;
 window.getDue = getDue;
 
-window.closeGuestModal = () => {
-    const m = $('guest-modal');
-    if (m) {
-        m.classList.remove('active');
-        m.style.display = 'none';
-    }
-};
-
 document.addEventListener('DOMContentLoaded', () => {
     const container = $('assigned-rooms-container');
     if (container) {
@@ -292,6 +284,9 @@ export const loadPropertyConfig = async () => {
         const propsList = [];
         propsSnap.forEach(docSnap => propsList.push({ id: docSnap.id, ...docSnap.data() }));
 
+        window.availableProperties = propsList;
+        window.activePropertiesList = propsList;
+
         PROP_MAP = {};
         PROP_REVERSE_MAP = {};
         propsList.forEach(p => {
@@ -324,6 +319,7 @@ export const loadPropertyConfig = async () => {
         }
 
         try { localStorage.setItem('last_prop', currentPropertyId); } catch (e) {}
+        window.currentPropertyId = currentPropertyId;
 
         const switcher = $('main-property-switcher');
         if (switcher && propsList.length > 0) {
@@ -352,6 +348,7 @@ export const loadPropertyConfig = async () => {
             fmpDates = propToLoad.events || [];
             window.hotelRooms = hotelRooms;
             window.fmpDates = fmpDates;
+            window.eventDates = fmpDates;
             window.propertyOtaMap = propToLoad.otaMap || [];
             window.channexConfig = propToLoad.channex || {};
             window.enableEventRates = propToLoad.enableEventRates !== undefined
@@ -408,6 +405,7 @@ window.handlePropertySwitch = async propId => {
     $('boot-loader').style.display = 'flex';
     $('sync-status').innerText = 'Switching Property...';
     currentPropertyId = propId;
+    window.currentPropertyId = propId;
     try { localStorage.setItem('last_prop', propId); } catch (e) {}
     window.syncPropertyUrl(propId);
     await loadPropertyConfig();
@@ -618,42 +616,8 @@ export const init = async () => {
             const rId = col.dataset.roomId || "";
             if (!dStr) return;
 
-            const modal = $('guest-modal');
-            const isModalOpen = modal && (modal.classList.contains('active') || window.getComputedStyle(modal).display !== 'none');
-            if (isModalOpen) {
-                if (rId) {
-                    const cI = $('check-in')?.value;
-                    const cO = $('check-out')?.value;
-                    const cId = $('guest-id')?.value || null;
-                    const curStat = $('guest-status-hidden')?.value || 'future';
-                    const occ = (cI && cO && window.getOccupiedRooms) ? window.getOccupiedRooms(cI, cO, cId) : new Set();
-                    const isOcc = window.isRoomOccupied
-                        ? window.isRoomOccupied(rId, occ)
-                        : occ.has(String(rId).trim().toUpperCase());
-                    const needsOccCheck = typeof window.isOccupyingBooking === 'function'
-                        ? window.isOccupyingBooking(curStat, true)
-                        : true;
-
-                    if (needsOccCheck && isOcc) {
-                        if (window.customAlert) {
-                            const rDisplay = getRoomDisplayName(rId, hotelRooms) || rId;
-                            window.customAlert(
-                                "Room Occupied",
-                                `Room ${rDisplay} is already occupied during ${cI} → ${cO}.\n\nPlease pick an open room or use Swap (↔) to rearrange rooms.`
-                            );
-                        }
-                        return;
-                    }
-
-                    const curSelects = Array.from($$('.assigned-room-select'));
-                    const alreadySelected = curSelects.some(s => s.value && matchesRoom(s.value, rId, hotelRooms));
-                    if (!alreadySelected) {
-                        const emptySelect = curSelects.find(s => !s.value);
-                        if (emptySelect) emptySelect.value = rId;
-                        else if (window.addRoomSelect) window.addRoomSelect(rId);
-                    }
-                    if (window.updateAvailableRooms) window.updateAvailableRooms();
-                }
+            if (window.handleCalendarEmptyCellClick) {
+                window.handleCalendarEmptyCellClick(rId, dStr);
                 return;
             }
             if (window.quickAdd) window.quickAdd(rId, new Date(dStr + "T12:00:00Z"));

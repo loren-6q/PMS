@@ -56,10 +56,16 @@ export async function fetchChannexData() {
         window.channexConnectedChannels = channels.length ? channels : (window.channexConnectedChannels || []);
 
         renderStep3UnifiedMapping();
-        customAlert(
-            "Fetched",
-            `Loaded ${window.channexRooms.length} rooms, ${window.channexRatePlans.length} base plans, ${window.channexDerivedPlans.length} derived LOS plans, and ${window.channexConnectedChannels.length} connected channels.`
-        );
+        let saved = true;
+        if (typeof window.savePropertyToDatabase === 'function') {
+            saved = await window.savePropertyToDatabase(false);
+        }
+        if (saved !== false) {
+            customAlert(
+                "Fetched & Saved",
+                `Loaded ${window.channexRooms.length} rooms, ${window.channexRatePlans.length} base plans, ${window.channexDerivedPlans.length} derived plans, and ${window.channexConnectedChannels.length} connected channels.`
+            );
+        }
 
     } catch (err) {
         console.error("[Channex Fetch Error]:", err);
@@ -158,12 +164,24 @@ export function detectRatePlanClassification(title, plan = null) {
         policy = isEvt ? "event-non-ref" : "non-ref";
     }
 
+    const isMonthly = /\bmonthly\b/i.test(title);
+    const isWeekly = /\bweekly\b/i.test(title);
+    const explicitMinMatch = title.match(/\b(\d+)\s*\+\s*(?:n|nt|nts|night|nights)\b/i)
+        || title.match(/\((\d+)\+?\s*(?:n|nt|nts|night|nights)\)/i)
+        || title.match(/\bmin(?:imum)?\s*(\d+)\s*(?:n|nt|nts|night|nights)\b/i);
+    const isLos = isMonthly || isWeekly || !!explicitMinMatch || /\b(long[-\s]?stay|los)\b/i.test(title);
+    const losMinNights = explicitMinMatch ? Math.max(2, parseInt(explicitMinMatch[1], 10)) : (isMonthly ? 28 : (isWeekly ? 7 : 1));
+    const losLabel = isMonthly ? 'Monthly' : (isWeekly ? 'Weekly' : (isLos ? `${losMinNights}+ Nts` : ''));
+
     return {
         channel,
         channelId: matchedConn?.id || null,
         connectionTitle: matchedConn?.title || null,
         policy,
-        isEvent: policy.startsWith('event')
+        isEvent: policy.startsWith('event'),
+        isLos,
+        losMinNights,
+        losLabel
     };
 }
 
@@ -354,7 +372,7 @@ function buildChannexCleanupCardHtml() {
 }
 
 // --------------------------------------------------------------------------
-// DERIVED LENGTH-OF-STAY (LOS) RATE PLAN MANAGER
+// LENGTH-OF-STAY (WEEKLY / MONTHLY) RATE PLAN MANAGER
 // --------------------------------------------------------------------------
 
 function extractDerivedDiscountPct(plan) {
@@ -422,71 +440,114 @@ function extractDerivedMinStay(plan) {
     return 1;
 }
 
+function buildParentPlanOptionsHtml(roomTypeId, currentParentId, fallbackTitle = 'Parent Plan') {
+    const parentLookup = new Map((window.channexRatePlans || []).map(p => [p.id, p]));
+    const sameRoomPlans = (window.channexRatePlans || []).filter(p =>
+        (p.attributes?.room_type_id || p.relationships?.room_type?.data?.id) === roomTypeId
+    );
+    const list = sameRoomPlans.length > 0 ? sameRoomPlans : (window.channexRatePlans || []);
+    if (list.length === 0) {
+        return `<option value="${currentParentId}" selected>${fallbackTitle}</option>`;
+    }
+    const hasCurrent = list.some(p => p.id === currentParentId);
+    const currentFallback = (!hasCurrent && currentParentId)
+        ? `<option value="${currentParentId}" selected>${parentLookup.get(currentParentId)?.attributes?.title || fallbackTitle}</option>`
+        : '';
+    return currentFallback + list.map(p => {
+        const pm = (window.channexRateMap || []).find(r => r.ratePlanId === p.id);
+        const ch = pm?.channel || resolveChannelCode(p.attributes?.title || '');
+        return `<option value="${p.id}" ${p.id === currentParentId ? 'selected' : ''}>[${ch}] ${p.attributes?.title || p.id}</option>`;
+    }).join('');
+}
+
+function getDerivedPlanDisplayInfo(dp) {
+    const attr = dp?.attributes || {};
+    const title = attr.title || dp?.id || 'Derived Plan';
+    const roomTypeId = attr.room_type_id || dp?.relationships?.room_type?.data?.id || '';
+    const parentId = attr.parent_rate_plan_id || dp?.relationships?.parent_rate_plan?.data?.id || '';
+    const parentPlanObj = (window.channexRatePlans || []).find(p => p.id === parentId);
+    const parentMap = (window.channexRateMap || []).find(r => r.ratePlanId === parentId);
+    const parentTitle = parentPlanObj?.attributes?.title || parentMap?.ratePlanTitle || (parentId ? `...${parentId.slice(-8)}` : 'Unlinked');
+    const parentChan = resolveChannelCode(parentMap?.channel || parentTitle || 'DEF');
+    const expectedChan = resolveChannelCode(title);
+    const roomMap = (window.channexMap || []).find(m => m.channexId === roomTypeId);
+    const roomLabel = roomMap?.pmsCategory || roomMap?.channexTitle || '';
+    const discPct = extractDerivedDiscountPct(dp);
+    const minStay = extractDerivedMinStay(dp);
+    const wrongDefParent = (parentChan === 'DEF' && expectedChan !== 'DEF');
+    return { title, roomTypeId, parentId, parentTitle, parentChan, expectedChan, roomLabel, discPct, minStay, wrongDefParent };
+}
+
 function buildDerivedLosCardHtml() {
     const derivedPlans = window.channexDerivedPlans || [];
-    const parentLookup = new Map((window.channexRatePlans || []).map(p => [p.id, p.attributes?.title || p.id]));
-    const channelOpts = getAvailableMappingChannels()
-        .filter(c => !c.val.includes('::'))
-        .map(c => `<option value="${c.val}">${c.label}</option>`)
+    const channelOptsList = getAvailableMappingChannels().filter(c => !c.val.includes('::'));
+    const defaultCreateChan = channelOptsList.some(c => c.val === 'BDC') ? 'BDC' : (channelOptsList[0]?.val || 'DEF');
+    const channelOpts = channelOptsList
+        .map(c => `<option value="${c.val}" ${c.val === defaultCreateChan ? 'selected' : ''}>${c.label}</option>`)
         .join('');
 
-    const rowsHtml = derivedPlans.length > 0
-        ? derivedPlans.map(dp => {
-            const attr = dp.attributes || {};
-            const title = attr.title || dp.id;
-            const safeTitle = title.replace(/'/g, "\\'");
-            const parentId = attr.parent_rate_plan_id || dp.relationships?.parent_rate_plan?.data?.id || '';
-            const parentTitle = parentLookup.get(parentId) || (parentId ? `...${parentId.slice(-8)}` : 'Parent Plan');
-            const discPct = extractDerivedDiscountPct(dp);
-            const minStay = extractDerivedMinStay(dp);
+    const derivedRowsHtml = derivedPlans.map(dp => {
+        const info = getDerivedPlanDisplayInfo(dp);
+        const safeTitle = info.title.replace(/'/g, "\\'");
+        const parentOptsHtml = buildParentPlanOptionsHtml(info.roomTypeId, info.parentId, info.parentTitle);
 
-            return `
-                <tr class="hover:bg-slate-50">
-                    <td class="py-1.5 px-2 font-bold text-slate-800">
-                        <div>${title}</div>
-                        <div class="text-[9.5px] text-slate-400 font-semibold">Inherits CTA/CTD/STOP/Max from: ${parentTitle}</div>
-                    </td>
-                    <td class="py-1.5 px-2 text-center">
-                        <div class="inline-flex items-center gap-1">
-                            <input type="number" id="los-min-${dp.id}" min="1" max="365" value="${minStay}" class="table-input !w-14 text-center font-black">
-                            <span class="text-[10px] font-bold text-slate-500">nts</span>
-                        </div>
-                    </td>
-                    <td class="py-1.5 px-2 text-center">
-                        <div class="inline-flex items-center gap-1">
-                            <span class="font-black text-rose-600">-</span>
-                            <input type="number" id="los-disc-${dp.id}" min="0" max="95" step="any" value="${discPct}" class="table-input !w-16 text-center font-black text-emerald-700">
-                            <span class="text-[10px] font-bold text-slate-500">%</span>
-                        </div>
-                    </td>
-                    <td class="py-1.5 px-2 text-right space-x-1">
-                        <button type="button" onclick="window.updateDerivedLosPlan('${dp.id}')" class="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[9.5px] uppercase cursor-pointer">
-                            Update
-                        </button>
-                        <button type="button" onclick="window.deleteChannexRatePlanById('${dp.id}', '${safeTitle}')" class="px-1.5 py-1 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-black text-[9.5px] uppercase cursor-pointer">
-                            Del
-                        </button>
-                    </td>
-                </tr>
-            `;
-        }).join('')
-        : `<tr><td colspan="4" class="p-3 text-center text-[10.5px] text-slate-400 italic">No derived LOS plans fetched yet. Create Weekly / Monthly plans below or click "Fetch Channex Data".</td></tr>`;
+        return `
+            <tr class="hover:bg-slate-50 align-middle ${info.wrongDefParent ? 'bg-rose-50/40' : ''}">
+                <td class="py-1.5 px-2">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="px-1 py-0.2 rounded bg-amber-500 text-slate-950 text-[8px] font-black uppercase">DERIVED</span>
+                        <span class="font-bold text-slate-800">${info.title}</span>
+                    </div>
+                    <div class="text-[9.5px] text-slate-500 font-semibold">${info.roomLabel ? `Room: ${info.roomLabel}` : `ID: ...${dp.id.slice(-8)}`}</div>
+                    ${info.wrongDefParent ? `<div class="mt-0.5 text-[9.5px] font-black text-rose-700">⚠ Linked to DEF instead of ${info.expectedChan}! Switch Parent Plan to [${info.expectedChan}].</div>` : ''}
+                </td>
+                <td class="py-1.5 px-1.5">
+                    <select id="los-parent-${dp.id}" class="table-input !w-full max-w-[260px] text-[10.5px] font-bold ${info.wrongDefParent ? 'border-rose-500 text-rose-800 bg-rose-50' : ''}">${parentOptsHtml}</select>
+                </td>
+                <td class="py-1.5 px-1.5 text-center">
+                    <div class="inline-flex items-center gap-0.5">
+                        <input type="number" id="los-min-${dp.id}" min="1" max="365" value="${info.minStay}" class="table-input !w-12 text-center font-black">
+                        <span class="text-[9.5px] font-bold text-slate-500">n</span>
+                    </div>
+                </td>
+                <td class="py-1.5 px-1.5 text-center">
+                    <div class="inline-flex items-center gap-0.5">
+                        <span class="font-black text-rose-600">-</span>
+                        <input type="number" id="los-disc-${dp.id}" min="0" max="95" step="any" value="${info.discPct}" class="table-input !w-14 text-center font-black text-emerald-700">
+                        <span class="text-[9.5px] font-bold text-slate-500">%</span>
+                    </div>
+                </td>
+                <td class="py-1.5 px-2 text-right whitespace-nowrap space-x-1">
+                    <button type="button" onclick="window.updateDerivedLosPlan('${dp.id}', 'los')" class="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[9.5px] uppercase cursor-pointer">
+                        Update
+                    </button>
+                    <button type="button" onclick="window.deleteChannexRatePlanById('${dp.id}', '${safeTitle}')" class="px-1.5 py-1 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-black text-[9.5px] uppercase cursor-pointer">
+                        Del
+                    </button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    const rowsHtml = derivedPlans.length > 0
+        ? derivedRowsHtml
+        : `<tr><td colspan="5" class="p-3 text-center text-[10.5px] text-slate-400 italic">No Weekly / Monthly derived rate plans found in Channex yet. Click "Fetch Channex Data" or create new ones below.</td></tr>`;
 
     return `
         <div class="setup-card border-amber-200" data-tip="setup.derivedLos">
             <div class="setup-card-header bg-amber-50/70">
                 <div>
                     <h3 class="setup-card-title text-amber-950">
-                        <i data-lucide="percent" size="14" class="text-amber-600"></i> Derived Length-of-Stay (LOS) Rate Plans
+                        <i data-lucide="percent" size="14" class="text-amber-600"></i> Weekly / Monthly Derived Rate Plans (${derivedPlans.length})
                     </h3>
-                    <span class="setup-card-subtitle">Inherits Price (-%), CTA, CTD, Stop Sell & Max Stay from parent plan while enforcing fixed Weekly/Monthly Min Stay.</span>
+                    <span class="setup-card-subtitle">All Channex derived plans are listed here and inside each room below — check that every OTA plan derives from its matching OTA parent rate.</span>
                 </div>
             </div>
             <div class="p-3 space-y-2.5 text-xs">
-                <div class="flex flex-wrap items-end gap-2 bg-slate-50 p-2 rounded border border-slate-200">
+                <div class="bg-slate-50 p-2.5 rounded border border-slate-200 flex flex-wrap items-end gap-2">
                     <div>
                         <label class="label-base">Parent Channel</label>
-                        <select id="los-new-channel" class="table-input font-bold !w-40">${channelOpts}</select>
+                        <select id="los-new-channel" class="table-input font-bold !w-44">${channelOpts}</select>
                     </div>
                     <div>
                         <label class="label-base">Parent Policy</label>
@@ -496,19 +557,19 @@ function buildDerivedLosCardHtml() {
                         </select>
                     </div>
                     <div>
-                        <label class="label-base">Tier Label</label>
+                        <label class="label-base">Plan Label</label>
                         <input type="text" id="los-new-label" value="Weekly" placeholder="Weekly / Monthly" class="table-input font-bold !w-28">
                     </div>
                     <div>
-                        <label class="label-base">Fixed Min Stay</label>
-                        <input type="number" id="los-new-min" value="7" min="2" max="365" class="table-input font-black text-center !w-20">
+                        <label class="label-base">Min Stay</label>
+                        <input type="number" id="los-new-min" value="7" min="2" max="365" class="table-input font-black text-center !w-16">
                     </div>
                     <div>
                         <label class="label-base">Discount (%)</label>
-                        <input type="number" id="los-new-disc" value="15" min="1" max="95" step="any" class="table-input font-black text-center text-emerald-700 !w-20">
+                        <input type="number" id="los-new-disc" value="10" min="0" max="95" step="any" class="table-input font-black text-center text-emerald-700 !w-16">
                     </div>
                     <button type="button" onclick="window.createDerivedLosPlansForAllRooms()" class="btn-setup-save !py-1 !px-3">
-                        + Create Derived LOS Suite
+                        + Create Derived Plans
                     </button>
                 </div>
 
@@ -516,9 +577,10 @@ function buildDerivedLosCardHtml() {
                     <table class="w-full text-left text-xs border-collapse">
                         <thead class="bg-slate-100 text-[9px] font-black uppercase text-slate-500 border-b border-slate-200">
                             <tr>
-                                <th class="py-1 px-2">Derived Rate Plan</th>
-                                <th class="py-1 px-2 text-center w-28">Fixed Min Stay</th>
-                                <th class="py-1 px-2 text-center w-32">Discount (%)</th>
+                                <th class="py-1 px-2">Rate Plan Title</th>
+                                <th class="py-1 px-1.5 w-64">Parent Rate Plan</th>
+                                <th class="py-1 px-1.5 text-center w-20">Min Stay</th>
+                                <th class="py-1 px-1.5 text-center w-24">Discount (%)</th>
                                 <th class="py-1 px-2 text-right w-28">Action</th>
                             </tr>
                         </thead>
@@ -543,12 +605,13 @@ export async function createDerivedLosPlansForAllRooms() {
     const targetPolicy = document.getElementById('los-new-policy')?.value || 'non-ref';
     const tierLabel = (document.getElementById('los-new-label')?.value || 'Weekly').trim();
     const minNights = Math.max(2, parseInt(document.getElementById('los-new-min')?.value, 10) || 7);
-    const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-new-disc')?.value) || 15));
+    const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-new-disc')?.value) || 0));
 
     const parentMappings = (window.channexRateMap || []).filter(r =>
         (r.channel || 'DEF') === targetChannel &&
         (r.policy || 'non-ref') === targetPolicy &&
-        !r.isEvent
+        !r.isEvent &&
+        !r.isLos
     );
 
     if (parentMappings.length === 0) {
@@ -572,7 +635,8 @@ export async function createDerivedLosPlansForAllRooms() {
             const derivedOptions = buildDerivedOptionsPayload(baseOptions, discountPct);
             const rateMode = derivedOptions.length > 1 ? 'cascade' : 'derived';
 
-            const title = `[${targetChannel}] ${tierLabel} (${minNights}+ Nts) ${pm.pmsCategory}`;
+            const chanPrefix = targetChannel === 'DEF' ? '' : `[${targetChannel}] `;
+            const title = `${chanPrefix}${tierLabel} (${minNights}+ Nts) ${pm.pmsCategory}`.trim();
             const res = await ChannexClient.createRatePlan(propId, {
                 title,
                 room_type_id: pm.channexRoomId,
@@ -599,22 +663,27 @@ export async function createDerivedLosPlansForAllRooms() {
             }
         }
 
+        if (typeof window.savePropertyToDatabase === 'function') {
+            await window.savePropertyToDatabase(false);
+        }
         renderStep3UnifiedMapping();
-        customAlert("Success", `Created ${created} derived ${tierLabel} rate plan(s) (-${discountPct}%, Min ${minNights} nights, inheriting CTA/CTD/Stop Sell).`);
+        customAlert("Success", `Created & saved ${created} derived ${tierLabel} rate plan(s) (-${discountPct}%, Min ${minNights} nights).`);
     } catch (err) {
         console.error("[Create Derived LOS Error]:", err);
         customAlert("Creation Failed", err.message);
     }
 }
 
-export async function updateDerivedLosPlan(ratePlanId) {
+export async function updateDerivedLosPlan(ratePlanId, idPrefix = 'los') {
     const apiKey = document.getElementById('chan-api-key')?.value.trim() || window.channexConfig?.apiKey;
     if (!apiKey) return customAlert("Credentials Required", "Enter Channex API Key first.");
 
-    const minNights = Math.max(1, parseInt(document.getElementById(`los-min-${ratePlanId}`)?.value, 10) || 7);
-    const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById(`los-disc-${ratePlanId}`)?.value) || 0));
+    const minNights = Math.max(1, parseInt(document.getElementById(`${idPrefix}-min-${ratePlanId}`)?.value, 10) || 7);
+    const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById(`${idPrefix}-disc-${ratePlanId}`)?.value) || 0));
+    const newParentId = document.getElementById(`${idPrefix}-parent-${ratePlanId}`)?.value || '';
 
     const existing = (window.channexDerivedPlans || []).find(p => p.id === ratePlanId);
+    const currentParentId = existing?.attributes?.parent_rate_plan_id || existing?.relationships?.parent_rate_plan?.data?.id || '';
     const baseOptions = Array.isArray(existing?.attributes?.options) && existing.attributes.options.length > 0
         ? existing.attributes.options
         : [{ occupancy: 1, is_primary: true, rate: 0 }];
@@ -623,7 +692,7 @@ export async function updateDerivedLosPlan(ratePlanId) {
     const rateMode = updatedOptions.length > 1 ? 'cascade' : 'derived';
 
     try {
-        const res = await ChannexClient.updateRatePlan(ratePlanId, {
+        const payload = {
             rate_mode: rateMode,
             inherit_rate: true,
             inherit_closed_to_arrival: true,
@@ -634,13 +703,27 @@ export async function updateDerivedLosPlan(ratePlanId) {
             inherit_min_stay_through: false,
             min_stay_through: minNights,
             options: updatedOptions
-        }, apiKey);
+        };
+        if (newParentId && newParentId !== currentParentId) {
+            payload.parent_rate_plan_id = newParentId;
+        }
+
+        const res = await ChannexClient.updateRatePlan(ratePlanId, payload, apiKey);
 
         if (res?.data && existing) {
             existing.attributes = { ...(existing.attributes || {}), ...(res.data.attributes || {}) };
+            if (newParentId) {
+                existing.attributes.parent_rate_plan_id = newParentId;
+                existing.relationships = existing.relationships || {};
+                existing.relationships.parent_rate_plan = { data: { id: newParentId, type: 'rate_plan' } };
+            }
+            if (res.data.relationships) existing.relationships = res.data.relationships;
+        }
+        if (typeof window.savePropertyToDatabase === 'function') {
+            await window.savePropertyToDatabase(false);
         }
         renderStep3UnifiedMapping();
-        customAlert("Updated", `Updated derived plan to -${discountPct}% discount with ${minNights}-night minimum stay.`);
+        customAlert("Updated", `Updated & saved derived plan (-${discountPct}%, ${minNights}-night minimum).`);
     } catch (err) {
         console.error("[Update Derived LOS Error]:", err);
         customAlert("Update Failed", err.message);
@@ -688,7 +771,14 @@ function buildPlanTableRowsHtml(plans, cat, catId, channexRoomId, availableChann
                 product: detected.isEvent ? 'evt' : 'std',
                 policy: detected.policy,
                 rateType: detected.policy,
-                isEvent: detected.isEvent
+                isEvent: detected.isEvent,
+                ...(detected.isLos ? {
+                    isLos: true,
+                    losLabel: detected.losLabel || 'LOS',
+                    losMinNights: detected.losMinNights || 7,
+                    losDiscountPct: 0,
+                    losPromoMode: 'none'
+                } : {})
             };
             window.channexRateMap.push(mapping);
         } else {
@@ -709,6 +799,12 @@ function buildPlanTableRowsHtml(plans, cat, catId, channexRoomId, availableChann
                     mapping.isEvent = detected.isEvent;
                 }
             }
+            if (mapping.isLos === undefined && detected.isLos) {
+                mapping.isLos = true;
+                mapping.losLabel = detected.losLabel || 'LOS';
+                mapping.losMinNights = detected.losMinNights || 7;
+                mapping.losDiscountPct = mapping.losDiscountPct ?? 0;
+            }
         }
 
         const selectedChannelVal = getMappingSelectValue(mapping);
@@ -720,6 +816,9 @@ function buildPlanTableRowsHtml(plans, cat, catId, channexRoomId, availableChann
 
         const isEventPlan = mapping.policy?.startsWith('event');
         const isFlexPolicy = mapping.policy === 'ref' || mapping.policy === 'event-ref';
+        const losBadge = mapping.isLos
+            ? `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[8.5px] font-black uppercase">LOS ${mapping.losMinNights || 7}+N</span>`
+            : '';
 
         let policySelectClass = 'table-input font-bold text-xs cursor-pointer';
         if (isEventPlan) {
@@ -734,6 +833,7 @@ function buildPlanTableRowsHtml(plans, cat, catId, channexRoomId, availableChann
                     <div class="flex items-center gap-1.5 flex-wrap">
                         <span class="font-bold text-slate-800 text-xs">${title}</span>
                         <span class="rate-plan-badge ${isEventPlan ? 'setup-badge-event' : 'setup-badge-std'}">${isEventPlan ? 'EVENT' : 'STD'}</span>
+                        ${losBadge}
                         ${ghostTag}
                     </div>
                     <div class="font-mono text-[9.5px] text-slate-400 mt-0.5">ID: ...${plan.id.slice(-8)}</div>
@@ -880,7 +980,15 @@ export function renderStep3UnifiedMapping() {
             return plans.map(plan => ({ gm, plan }));
         });
 
-        const totalPlanCount = matchingPlans.length + ghostPlanEntries.length;
+        const roomChannexIdSet = new Set([
+            ...(isMapped ? [currentMap.channexId] : []),
+            ...ghostMaps.map(gm => gm.channexId)
+        ].filter(Boolean));
+        const roomDerivedPlans = (window.channexDerivedPlans || []).filter(dp =>
+            roomChannexIdSet.has(dp?.attributes?.room_type_id || dp?.relationships?.room_type?.data?.id)
+        );
+
+        const totalPlanCount = matchingPlans.length + ghostPlanEntries.length + roomDerivedPlans.length;
         const isCardPlansVisible = step3ShowRates || step3ExpandedCats.has(cat);
 
         const linkGhostSelectHtml = unmappedChannexRooms.length > 0
@@ -925,20 +1033,57 @@ export function renderStep3UnifiedMapping() {
                     return buildPlanTableRowsHtml(gPlans, cat, catId, gm.channexId, availableChannels, tag);
                 }).join('');
 
+                const derivedRoomRows = roomDerivedPlans.map(dp => {
+                    const info = getDerivedPlanDisplayInfo(dp);
+                    const safeTitle = info.title.replace(/'/g, "\\'");
+                    const parentOptsHtml = buildParentPlanOptionsHtml(info.roomTypeId, info.parentId, info.parentTitle);
+                    return `
+                        <tr class="${info.wrongDefParent ? 'bg-rose-50/70' : 'bg-amber-50/35'} hover:bg-amber-50/70 transition-colors">
+                            <td class="py-1.5 px-2">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <span class="font-bold text-slate-800 text-xs">${info.title}</span>
+                                    <span class="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[8px] font-black uppercase">DERIVED</span>
+                                    ${info.wrongDefParent ? `<span class="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[8px] font-black uppercase">⚠ Parent is DEF</span>` : ''}
+                                </div>
+                                <div class="font-mono text-[9.5px] text-slate-400 mt-0.5">ID: ...${dp.id.slice(-8)}</div>
+                            </td>
+                            <td class="py-1.5 px-2">
+                                <select id="roomlos-parent-${dp.id}" class="table-input font-bold text-xs cursor-pointer ${info.wrongDefParent ? 'border-rose-500 text-rose-800 bg-rose-50' : ''}">${parentOptsHtml}</select>
+                            </td>
+                            <td class="py-1.5 px-2">
+                                <div class="flex items-center gap-1">
+                                    <input type="number" id="roomlos-min-${dp.id}" min="1" max="365" value="${info.minStay}" class="table-input !w-12 text-center font-black text-xs" title="Min Stay">
+                                    <span class="text-[9.5px] font-bold text-slate-500">N</span>
+                                    <span class="font-black text-rose-600 ml-1">-</span>
+                                    <input type="number" id="roomlos-disc-${dp.id}" min="0" max="95" step="any" value="${info.discPct}" class="table-input !w-14 text-center font-black text-xs text-emerald-700" title="Discount %">
+                                    <span class="text-[9.5px] font-bold text-slate-500">%</span>
+                                    <button type="button" onclick="window.updateDerivedLosPlan('${dp.id}', 'roomlos')" class="ml-1 px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[9px] uppercase cursor-pointer">Save</button>
+                                </div>
+                            </td>
+                            <td class="py-1.5 px-2 text-center w-12">
+                                <button type="button" onclick="window.deleteChannexRatePlanById('${dp.id}', '${safeTitle}')" class="text-slate-400 hover:text-rose-600 cursor-pointer p-1" title="Delete rate plan in Channex">
+                                    <i data-lucide="trash-2" size="13"></i>
+                                </button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+
                 ratePlansHtml = `
                     <div class="overflow-x-auto p-2 bg-white">
                         <table class="w-full text-left text-xs border-collapse">
                             <thead class="bg-slate-100/70 border-b border-slate-200 text-slate-500 font-black text-[9px] uppercase tracking-wider">
                                 <tr>
                                     <th class="py-1 px-2">RATE PLAN NAME</th>
-                                    <th class="py-1 px-2 w-56">SALES CHANNEL</th>
-                                    <th class="py-1 px-2 w-48">CANCELLATION POLICY</th>
+                                    <th class="py-1 px-2 w-56">CHANNEL / PARENT PLAN</th>
+                                    <th class="py-1 px-2 w-56">POLICY / DERIVED RULES</th>
                                     <th class="py-1 px-2 text-center w-12">DEL</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-slate-100">
                                 ${primaryRows}
                                 ${ghostRows}
+                                ${derivedRoomRows}
                             </tbody>
                         </table>
                     </div>

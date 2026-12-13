@@ -197,6 +197,7 @@ export function openAddPromoModal(existingRule = null) {
     const nameEl = document.getElementById('promo-name');
     const discEl = document.getElementById('promo-discount-pct');
     const advEl = document.getElementById('promo-min-advance');
+    const minNightsEl = document.getElementById('promo-min-nights');
     const bookAlwEl = document.getElementById('promo-book-always');
     const bookStartEl = document.getElementById('promo-book-start');
     const bookEndEl = document.getElementById('promo-book-end');
@@ -216,6 +217,7 @@ export function openAddPromoModal(existingRule = null) {
         if (nameEl) nameEl.value = existingRule.name || '';
         if (discEl) discEl.value = existingRule.discountPct ?? 15;
         if (advEl) advEl.value = existingRule.minAdvanceDays || 0;
+        if (minNightsEl) minNightsEl.value = Math.max(1, parseInt(existingRule.minNights, 10) || 1);
 
         const hasBookBounds = !!(existingRule.bookStart || existingRule.bookEnd);
         const isBookAlw = existingRule.bookAlways !== undefined ? !!existingRule.bookAlways : !hasBookBounds;
@@ -245,6 +247,7 @@ export function openAddPromoModal(existingRule = null) {
         if (nameEl) nameEl.value = '';
         if (discEl) discEl.value = '15';
         if (advEl) advEl.value = '0';
+        if (minNightsEl) minNightsEl.value = '1';
 
         if (bookAlwEl) bookAlwEl.checked = true;
         if (bookStartEl) bookStartEl.value = today;
@@ -290,6 +293,7 @@ export async function savePromoRule() {
     const name = document.getElementById('promo-name')?.value.trim();
     const discountPct = parseFloat(document.getElementById('promo-discount-pct')?.value) || 0;
     const minAdvanceDays = Math.max(0, parseInt(document.getElementById('promo-min-advance')?.value, 10) || 0);
+    const minNights = Math.max(1, parseInt(document.getElementById('promo-min-nights')?.value, 10) || 1);
     const channel = document.getElementById('promo-channel')?.value || getDefaultOtaCode();
     const scopes = getSelectedPromoScopes();
     const stackable = document.getElementById('promo-stackable')?.value === 'true';
@@ -330,6 +334,7 @@ export async function savePromoRule() {
         channel,
         discountPct,
         minAdvanceDays,
+        minNights,
         stackable,
         bookAlways,
         bookStart: bookAlways ? null : bookStart,
@@ -413,9 +418,11 @@ export function renderPromoStackSimulator() {
         roomEl.innerHTML = rooms.map(rt => `<option value="${rt}">${rt}</option>`).join('');
     }
 
-    const res = evaluatePromoStack(dateEl.value, chanEl.value, roomEl.value);
+    const simNightsEl = document.getElementById('sim-nights');
+    const stayNights = Math.max(1, parseInt(simNightsEl?.value, 10) || 1);
+    const res = evaluatePromoStack(dateEl.value, chanEl.value, roomEl.value, null, { stayNights });
     if (res.applied.length === 0) {
-        outEl.innerHTML = `<span class="text-slate-500">No promos apply today for this stay date / channel / room (0% markup).</span>`;
+        outEl.innerHTML = `<span class="text-slate-500">No promos apply for ${stayNights}-night stay on this date / channel / room (0% markup).</span>`;
         return;
     }
 
@@ -423,15 +430,20 @@ export function renderPromoStackSimulator() {
     const beatNote = res.superseded.length > 0
         ? ` <span class="text-slate-500 text-[10px]">[beat ${res.superseded.map(s => `${s.name} ${s.discountPct}%`).join(', ')}]</span>`
         : '';
+    const withExtra10Pct = (1 - (1 - (res.effectiveDiscountPct / 100)) * 0.90) * 100;
+    const compoundWarn = res.effectiveDiscountPct >= 25
+        ? `<div class="text-[10px] font-bold text-rose-700 mt-0.5">Stack Warning: Adding an uncompensated -10% Weekly LOS discount on top produces <b>${withExtra10Pct.toFixed(1)}% total off</b>! Set Weekly LOS plans in Setup Step 3 / CM Grid to <b>CM-Managed</b> and select exact Promo Mode.</div>`
+        : '';
 
     outEl.innerHTML = `
         <span class="inline-flex items-center gap-1 flex-wrap">
             ${parts.join(' <span class="text-pink-600 font-black">+</span> ')}${beatNote}
             <span class="text-slate-400 mx-1">&rarr;</span>
-            <span>Eff. Disc: <strong class="text-rose-600">${res.effectiveDiscountPct.toFixed(1)}%</strong></span>
+            <span>Eff. Disc (${stayNights}N): <strong class="text-rose-600">${res.effectiveDiscountPct.toFixed(1)}%</strong></span>
             <span class="text-slate-400 mx-0.5">|</span>
             <span>Total Markup: <strong class="text-emerald-700 font-mono">+${res.totalMarkupPct.toFixed(1)}%</strong></span>
         </span>
+        ${compoundWarn}
     `;
 }
 
@@ -562,6 +574,9 @@ export function renderPromoRulesTable() {
         let stayHtml = stayAlw
             ? `<span class="text-blue-600">Always active</span>`
             : `<span>${sStart || '--'} → ${sEnd || '--'}</span>`;
+        if ((parseInt(r.minNights, 10) || 1) > 1) {
+            stayHtml += `<span class="block text-[9.5px] text-amber-800 font-black">${parseInt(r.minNights, 10)}+ nights (LOS)</span>`;
+        }
         if (r.excludeEvents) {
             stayHtml += `<span class="block text-[9.5px] text-pink-700 font-black">Excl. Event Dates</span>`;
         }

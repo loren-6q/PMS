@@ -334,13 +334,16 @@
         }
 
         function formatOcrError(err) {
-            const code = String(err?.code || '').toLowerCase();
+            const code = String(err?.code || '').toLowerCase().trim();
             const rawMsg = String(err?.message || 'OCR request failed');
-            if (code.includes('deadline-exceeded') || /deadline-exceeded|timed out/i.test(rawMsg)) {
+            if (code === 'functions/not-found' || code === 'not-found') {
+                return 'parsePassportScan function not deployed on swimspms yet.';
+            }
+            if (code.includes('deadline-exceeded') || /timed out/i.test(rawMsg)) {
                 return 'Passport OCR timed out. Tap Retry AI (or ensure latest functions are deployed to swimspms).';
             }
-            if (code.includes('not-found') || /404|not found/i.test(rawMsg)) {
-                return 'parsePassportScan function not deployed on swimspms yet.';
+            if (code.includes('unavailable') || /\b503\b|high demand/i.test(rawMsg)) {
+                return 'Gemini AI is temporarily busy (high demand). Please tap Retry AI.';
             }
             if (code.includes('unauthenticated') || code.includes('permission-denied')) {
                 return 'Scanner backend permission denied on swimspms.';
@@ -885,7 +888,7 @@
                 await updateDoc(subRef, { status: "ocr_running", ocrFailed: false, ocrError: "" });
 
                 const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 65000 });
-                const ocrResult = await parseFn({ imageBase64: job.base64 });
+                const ocrResult = await parseFn({ imageBase64: job.base64, mimeType: 'image/jpeg' });
                 const guestData = ocrResult?.data?.data || {};
 
                 const fName = String(guestData.firstName || '').trim().toUpperCase();
@@ -1009,7 +1012,7 @@
 
             try {
                 const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 65000 });
-                const ocrResult = await parseFn({ imageBase64: base64 });
+                const ocrResult = await parseFn({ imageBase64: base64, mimeType: 'image/jpeg' });
                 const guestData = ocrResult?.data?.data || {};
 
                 clearInterval(timerInterval);
@@ -1078,11 +1081,11 @@
                 currentCompressedBase64 = await resizeImageToMaxDimension(file, 1200);
                 previewImg.src = `data:image/jpeg;base64,${currentCompressedBase64}`;
 
+                await runSingleOcr(currentCompressedBase64);
+
                 currentUploadPromise = uploadPhotoToStorage(currentCompressedBase64)
                     .then(url => { uploadedPhotoUrl = url; return url; })
                     .catch(err => { console.warn("Storage upload bypassed:", err); return null; });
-
-                await runSingleOcr(currentCompressedBase64);
             } catch (err) {
                 clearInterval(timerInterval);
                 console.warn("Image compression error:", err);

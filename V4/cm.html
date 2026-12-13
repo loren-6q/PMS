@@ -132,18 +132,29 @@
                                     <span class="text-[8px] font-black uppercase px-1 rounded bg-slate-200 text-slate-700">OTA</span>
                                 </label>
                                 <label class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
+                                    <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="los" onchange="window.toggleGridRateFilter('los', this.checked)" class="row-checkbox"> <span>LOS (Weekly / Monthly) <span id="grid-rate-los-count" class="text-[9.5px] font-black text-amber-700"></span></span></span>
+                                    <span class="text-[8px] font-black uppercase px-1 rounded bg-amber-100 text-amber-900 border border-amber-300">LOS</span>
+                                </label>
+                                <label class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
                                     <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="ghost" onchange="window.toggleGridRateFilter('ghost', this.checked)" class="row-checkbox"> <span>Ghost Rooms</span></span>
                                     <span class="text-[8px] font-black uppercase px-1 rounded bg-violet-600 text-white">GHOST</span>
                                 </label>
-                                <div class="px-1.5 pt-1 mt-0.5 border-t border-slate-200 text-[9px] font-black uppercase tracking-wider text-slate-400">Rate Tiers</div>
-                                <label class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
-                                    <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="std" onchange="window.toggleGridRateFilter('std', this.checked)" class="row-checkbox"> <span>Standard (NR / Ref)</span></span>
-                                    <span class="text-[8px] font-black uppercase px-1 rounded bg-sky-100 text-sky-800 border border-sky-300">STD</span>
-                                </label>
-                                <label class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
-                                    <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="event" onchange="window.toggleGridRateFilter('event', this.checked)" class="row-checkbox"> <span>Event Rates</span></span>
-                                    <span class="text-[8px] font-black uppercase px-1 rounded bg-pink-100 text-pink-700 border border-pink-300">EVT</span>
-                                </label>
+                                <div id="grid-rate-tier-section" class="space-y-1">
+                                    <div class="px-1.5 pt-1 mt-0.5 border-t border-slate-200 text-[9px] font-black uppercase tracking-wider text-slate-400">Rate Tiers</div>
+                                    <label class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
+                                        <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="std" onchange="window.toggleGridRateFilter('std', this.checked)" class="row-checkbox"> <span>Standard (NR / Ref)</span></span>
+                                        <span class="text-[8px] font-black uppercase px-1 rounded bg-sky-100 text-sky-800 border border-sky-300">STD</span>
+                                    </label>
+                                    <label id="grid-rate-event-row" class="flex items-center justify-between px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer">
+                                        <span class="flex items-center gap-1.5"><input type="checkbox" data-grid-rate="event" onchange="window.toggleGridRateFilter('event', this.checked)" class="row-checkbox"> <span>Event Rates</span></span>
+                                        <span class="text-[8px] font-black uppercase px-1 rounded bg-pink-100 text-pink-700 border border-pink-300">EVT</span>
+                                    </label>
+                                </div>
+                                <div class="pt-1 mt-0.5 border-t border-slate-200">
+                                    <button type="button" onclick="window.refreshChannexPlansForCm(false)" class="w-full py-1 rounded bg-slate-100 hover:bg-indigo-50 text-indigo-700 border border-slate-200 font-black uppercase text-[9.5px] cursor-pointer">
+                                        ↻ Refresh Rates from Channex
+                                    </button>
+                                </div>
                             </div>
                         </div>
 
@@ -388,6 +399,8 @@
                                 <input type="date" id="sim-date" onchange="window.renderPromoStackSimulator()" class="input-base !w-auto !py-0.5 !px-1.5 !text-xs bg-white">
                                 <select id="sim-channel" onchange="window.renderPromoStackSimulator()" class="input-base !w-auto !py-0.5 !px-1.5 !text-xs bg-white font-bold"></select>
                                 <select id="sim-room" onchange="window.renderPromoStackSimulator()" class="input-base !w-auto !py-0.5 !px-1.5 !text-xs bg-white font-bold"></select>
+                                <label class="text-[10px] font-black uppercase text-slate-500">Nights:</label>
+                                <input type="number" id="sim-nights" value="1" min="1" max="365" onchange="window.renderPromoStackSimulator()" oninput="window.renderPromoStackSimulator()" class="input-base !w-14 !py-0.5 !px-1 text-center bg-white font-black" title="Simulate a stay of N nights (tests min-stay LOS promos like Weekly 7+)">
                             </div>
                             <div id="sim-output" class="text-[11px] font-bold text-slate-700"></div>
                         </div>
@@ -479,7 +492,7 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-3 gap-2">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <div>
                         <label class="label-base">Discount (%)</label>
                         <input type="number" id="promo-discount-pct" value="15" min="1" max="99" oninput="window.updatePromoModalMath()" class="input-base font-black text-pink-600">
@@ -491,6 +504,10 @@
                     <div>
                         <label class="label-base">Advance Days</label>
                         <input type="number" id="promo-min-advance" value="0" min="0" max="365" placeholder="0" class="input-base font-black text-center" title="e.g. 30 for Early Booker (30+ days before check-in)">
+                    </div>
+                    <div>
+                        <label class="label-base">Min Stay (LOS)</label>
+                        <input type="number" id="promo-min-nights" value="1" min="1" max="365" placeholder="1" class="input-base font-black text-center text-amber-800" title="e.g. 7 for Weekly OTA Deal or 28 for Monthly">
                     </div>
                 </div>
 
@@ -568,6 +585,54 @@
                 <div class="pt-2 flex justify-end gap-2 border-t border-slate-200">
                     <button type="button" onclick="document.getElementById('promo-modal').classList.add('hidden')" class="px-3 py-1 bg-slate-200 rounded font-bold uppercase cursor-pointer">Cancel</button>
                     <button type="button" onclick="window.savePromoRule()" class="px-4 py-1 bg-pink-600 hover:bg-pink-700 text-white rounded font-black uppercase shadow-xs cursor-pointer">Save Promo</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: EDIT DERIVED / LOS RATE PLAN -->
+    <div id="los-editor-modal" class="alert-modal-overlay hidden fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[9999] flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-md w-full border-2 border-slate-800 flex flex-col overflow-hidden text-xs max-h-[92vh]">
+            <div class="bg-amber-950 p-2.5 text-white font-bold uppercase flex justify-between items-center shrink-0">
+                <span id="los-ed-title">Edit Weekly / Monthly Plan</span>
+                <button type="button" onclick="window.closeLosPlanEditorModal()" class="text-amber-300 hover:text-white cursor-pointer text-base leading-none">&times;</button>
+            </div>
+            <div class="p-3.5 space-y-3 overflow-y-auto">
+                <input type="hidden" id="los-ed-plan-id">
+                <input type="hidden" id="los-ed-kind" value="derived">
+                <div id="los-ed-subtitle" class="text-[11px] font-bold text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded border border-slate-200"></div>
+
+                <div id="los-ed-parent-wrap">
+                    <label class="label-base">Parent Rate Plan in Channex</label>
+                    <select id="los-ed-parent" onchange="window.refreshLosEditorPreview()" class="input-base font-bold"></select>
+                </div>
+
+                <div id="los-ed-channel-wrap" class="hidden">
+                    <label class="label-base">Target Channel</label>
+                    <select id="los-ed-channel" onchange="window.refreshLosEditorPreview()" class="input-base font-bold"></select>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="label-base">Min Nights</label>
+                        <input type="number" id="los-ed-min" value="7" min="1" max="365" oninput="window.refreshLosEditorPreview()" class="input-base font-black text-center">
+                    </div>
+                    <div>
+                        <label class="label-base">Discount (%)</label>
+                        <input type="number" id="los-ed-disc" value="10" min="0" max="95" step="any" oninput="window.refreshLosEditorPreview()" class="input-base font-black text-center text-emerald-700">
+                    </div>
+                </div>
+
+                <div id="los-ed-preview" class="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded space-y-1"></div>
+
+                <label class="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+                    <input type="checkbox" id="los-ed-apply-all-rooms" class="row-checkbox">
+                    <span>Apply this change to all rooms matching this same tier &amp; parent channel</span>
+                </label>
+
+                <div class="pt-2 flex justify-end gap-2 border-t border-slate-200">
+                    <button type="button" onclick="window.closeLosPlanEditorModal()" class="px-3 py-1 bg-slate-200 rounded font-bold uppercase cursor-pointer">Cancel</button>
+                    <button type="button" onclick="window.saveLosPlanEditor()" class="px-4 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-black uppercase shadow-xs cursor-pointer">Save to Channex</button>
                 </div>
             </div>
         </div>

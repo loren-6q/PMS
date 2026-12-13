@@ -4,7 +4,8 @@
 // ==========================================================================
 
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { resolveHotelRoom, resolveCanonicalRoomId, matchesRoom } from '../core/properties.js';
+import { toCanonicalPropId, getActivePropertyId, resolveHotelRoom, matchesRoom } from '../core/properties.js';
+import { isOccupyingBooking, getBookingRoomList, datesOverlap, getOccupiedRoomSet, isRoomInOccupiedSet, findRoomCollisions } from '../core/occupancy.js';
 
 export function getBaseRoomId(roomOrId, roomsList = (typeof window !== 'undefined' ? window.hotelRooms : [])) {
     if (!roomOrId) return '';
@@ -89,26 +90,34 @@ export function matchCategoryName(rawCat, availableCategories = []) {
 }
 
 export function suggestRoomsForBooking(bookingParams) {
-    const { checkIn, checkOut, bookedType, bookedTypes, roomHintsList, unitCount = 1 } = bookingParams;
+    const { checkIn, checkOut, bookedType, bookedTypes, roomHintsList, unitCount = 1, excludeBookingId = null } = bookingParams;
     const rawRooms = (window.hotelRooms && window.hotelRooms.length)
         ? window.hotelRooms
         : (window.rooms || window.currentPropertyConfig?.rooms || []);
 
     const staffBookings = window.staff || [];
-    
-    const rawProp = window.currentPropertyId;
-    const curProp = window.toCanonicalPropId ? window.toCanonicalPropId(rawProp) : (rawProp || '');
+
+    const rawProp = window.currentPropertyId
+        || window.getCurrentPropertyId?.()
+        || window.currentPropertyConfig?.id
+        || getActivePropertyId();
+    const curProp = toCanonicalPropId(rawProp || '');
 
     const hotelRooms = rawRooms.filter(r => {
         if (r.inactive) return false;
         if (r.property && curProp) {
-            const rProp = window.toCanonicalPropId ? window.toCanonicalPropId(r.property) : r.property;
-            return rProp === curProp;
+            return toCanonicalPropId(r.property) === curProp;
         }
         return true;
     });
 
     if (!checkIn || !checkOut || hotelRooms.length === 0) {
+        return Array(unitCount).fill("");
+    }
+
+    const sIn = parseYMD(checkIn);
+    const sOut = parseYMD(checkOut);
+    if (isNaN(sIn) || isNaN(sOut) || sIn >= sOut) {
         return Array(unitCount).fill("");
     }
 
@@ -123,38 +132,13 @@ export function suggestRoomsForBooking(bookingParams) {
         }
     }
 
-    const sIn = parseYMD(checkIn);
-    const sOut = parseYMD(checkOut);
-
-    const normAssignRoomKey = rid => {
-        if (!rid) return '';
-        const canon = resolveCanonicalRoomId(rid, hotelRooms);
-        return String(canon || rid).trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
-    };
-
-    // Precompute occupied room IDs (uppercase + canonical normalized)
-    const occupiedSet = new Set();
-    const occupiedNormSet = new Set();
-    staffBookings.forEach(b => {
-        const bProp = window.toCanonicalPropId ? window.toCanonicalPropId(b.property) : b.property;
-        if (bProp !== curProp) return;
-
-        const rList = Array.isArray(b.rooms) && b.rooms.length ? b.rooms : (b.room ? [b.room] : []);
-        const hasAssignedRoom = rList.some(Boolean);
-        const isOccupying = window.isOccupyingBooking
-            ? window.isOccupyingBooking(b.status, hasAssignedRoom)
-            : (b.status !== 'cancelled' && b.status !== 'noshow');
-
-        if (!isOccupying) return;
-
-        if (sIn < parseYMD(b.checkOut) && parseYMD(b.checkIn) < sOut) {
-            rList.forEach(rid => {
-                if (!rid) return;
-                const canon = resolveCanonicalRoomId(rid, hotelRooms);
-                occupiedSet.add(String(canon || rid).trim().toUpperCase());
-                occupiedNormSet.add(normAssignRoomKey(rid));
-            });
-        }
+    const occupiedSet = getOccupiedRoomSet({
+        propertyId: curProp,
+        checkIn,
+        checkOut,
+        excludeBookingId,
+        bookings: staffBookings,
+        hotelRooms
     });
 
     const propertyEvents = window.currentPropertyConfig?.events || window.fmpDates || [];
@@ -169,16 +153,13 @@ export function suggestRoomsForBooking(bookingParams) {
     const getRoommateBookings = (room) => {
         const baseRoom = getBaseRoomId(room, hotelRooms);
         return staffBookings.filter(b => {
-            const bProp = window.toCanonicalPropId ? window.toCanonicalPropId(b.property) : b.property;
-            if (bProp !== curProp || b.status === 'cancelled' || b.status === 'noshow') return false;
-            
-            const bIn = parseYMD(b.checkIn);
-            const bOut = parseYMD(b.checkOut);
-            if (sIn < bOut && bIn < sOut) {
-                const rList = Array.isArray(b.rooms) && b.rooms.length ? b.rooms : (b.room ? [b.room] : []);
-                return rList.some(rid => getBaseRoomId(rid, hotelRooms) === baseRoom);
-            }
-            return false;
+            if (!b || b.id === excludeBookingId) return false;
+            const bProp = toCanonicalPropId(b.property || '');
+            if (curProp && bProp !== curProp) return false;
+            const rList = getBookingRoomList(b);
+            if (rList.length === 0 || !isOccupyingBooking(b.status, true)) return false;
+            if (!datesOverlap(checkIn, checkOut, b.checkIn, b.checkOut)) return false;
+            return rList.some(rid => getBaseRoomId(rid, hotelRooms) === baseRoom);
         });
     };
 
@@ -186,7 +167,7 @@ export function suggestRoomsForBooking(bookingParams) {
         hotelRooms.flatMap(r => [r.category, r.type]).filter(Boolean)
     )];
 
-    const alreadyClaimedInBooking = new Set();
+    const alreadyClaimedInBooking = [];
     const allocated = [];
 
     for (let i = 0; i < unitCount; i++) {
@@ -227,10 +208,21 @@ export function suggestRoomsForBooking(bookingParams) {
 
         // 3. Filter candidate rooms free of date collisions and not yet claimed by an earlier slot
         const availableRooms = matchingRooms.filter(room => {
-            const upperId = String(room.id).trim().toUpperCase();
-            const normId = normAssignRoomKey(room.id);
-            if (alreadyClaimedInBooking.has(upperId)) return false;
-            return !occupiedSet.has(upperId) && !occupiedNormSet.has(normId);
+            if (alreadyClaimedInBooking.some(claimedId => matchesRoom(claimedId, room, hotelRooms))) {
+                return false;
+            }
+            if (isRoomInOccupiedSet(room.id, occupiedSet, hotelRooms)) {
+                return false;
+            }
+            return findRoomCollisions({
+                bookingId: excludeBookingId,
+                propertyId: curProp,
+                checkIn,
+                checkOut,
+                roomIds: [room.id],
+                bookings: staffBookings,
+                hotelRooms
+            }).length === 0;
         });
 
         if (availableRooms.length === 0) {
@@ -278,14 +270,137 @@ export function suggestRoomsForBooking(bookingParams) {
         });
 
         const chosen = availableRooms[0];
-        alreadyClaimedInBooking.add(String(chosen.id).trim().toUpperCase());
+        alreadyClaimedInBooking.push(chosen.id);
         allocated.push(chosen.id);
     }
 
     return allocated;
 }
 
+export function suggestClosestAvailableRoom({
+    checkIn = '',
+    checkOut = '',
+    referenceRoomIds = [],
+    excludeRoomIds = [],
+    excludeBookingId = null,
+    bookedType = '',
+    bookings = (typeof window !== 'undefined' ? (window.staff || []) : []),
+    hotelRooms: rawRoomsInput = (typeof window !== 'undefined' ? (window.hotelRooms || []) : []),
+    propertyId = ''
+} = {}) {
+    if (!checkIn || !checkOut) return "";
+    const sIn = parseYMD(checkIn);
+    const sOut = parseYMD(checkOut);
+    if (isNaN(sIn) || isNaN(sOut) || sIn >= sOut) return "";
+
+    const rawProp = propertyId
+        || (typeof window !== 'undefined' && (window.currentPropertyId || window.getCurrentPropertyId?.() || window.currentPropertyConfig?.id))
+        || getActivePropertyId();
+    const curProp = toCanonicalPropId(rawProp || '');
+
+    const rawRooms = (Array.isArray(rawRoomsInput) && rawRoomsInput.length)
+        ? rawRoomsInput
+        : (typeof window !== 'undefined' ? (window.rooms || window.currentPropertyConfig?.rooms || []) : []);
+
+    const activeRooms = rawRooms.filter(r => {
+        if (!r || r.inactive) return false;
+        if (r.property && curProp) {
+            return toCanonicalPropId(r.property) === curProp;
+        }
+        return true;
+    });
+    if (activeRooms.length === 0) return "";
+
+    const excludedList = [...(referenceRoomIds || []), ...(excludeRoomIds || [])].filter(Boolean);
+    const occupiedSet = getOccupiedRoomSet({
+        propertyId: curProp,
+        checkIn,
+        checkOut,
+        excludeBookingId,
+        includeCheckedOut: true,
+        bookings,
+        hotelRooms: activeRooms
+    });
+
+    const isRoomAvailable = room => {
+        if (!room || !room.id) return false;
+        if (excludedList.some(exId => matchesRoom(exId, room, activeRooms))) return false;
+        if (isRoomInOccupiedSet(room.id, occupiedSet, activeRooms)) return false;
+        return findRoomCollisions({
+            bookingId: excludeBookingId,
+            propertyId: curProp,
+            checkIn,
+            checkOut,
+            roomIds: [room.id],
+            includeCheckedOut: true,
+            bookings,
+            hotelRooms: activeRooms
+        }).length === 0;
+    };
+
+    const availableRooms = activeRooms
+        .map((room, idx) => ({ room, idx }))
+        .filter(item => isRoomAvailable(item.room));
+    if (availableRooms.length === 0) return "";
+
+    const validRefs = (referenceRoomIds || []).filter(Boolean);
+    const lastRef = validRefs.length > 0 ? validRefs[validRefs.length - 1] : '';
+    const resolvedAnchor = lastRef ? resolveHotelRoom(lastRef, activeRooms) : null;
+    const anchorIdx = resolvedAnchor
+        ? activeRooms.findIndex(r => matchesRoom(r.id, resolvedAnchor.id, activeRooms))
+        : -1;
+
+    if (anchorIdx !== -1) {
+        const anchorRoom = activeRooms[anchorIdx];
+        const anchorBase = String(getBaseRoomId(anchorRoom, activeRooms) || '').trim().toLowerCase();
+        const anchorCat = String(anchorRoom.category || anchorRoom.type || '').trim().toLowerCase();
+
+        availableRooms.sort((a, b) => {
+            const getRank = item => {
+                const r = item.room;
+                const candBase = String(getBaseRoomId(r, activeRooms) || '').trim().toLowerCase();
+                const candCat = String(r.category || r.type || '').trim().toLowerCase();
+                const sameBase = Boolean(anchorBase && candBase && candBase === anchorBase);
+                const sameCat = Boolean(anchorCat && candCat && candCat === anchorCat);
+                const tier = sameBase ? 0 : (sameCat ? 1 : 2);
+                const delta = item.idx - anchorIdx;
+                const isBackward = delta < 0 ? 1 : 0;
+                const dist = Math.abs(delta);
+                return { tier, isBackward, dist, idx: item.idx };
+            };
+            const ra = getRank(a);
+            const rb = getRank(b);
+            if (ra.tier !== rb.tier) return ra.tier - rb.tier;
+            if (ra.tier === 0 && ra.isBackward !== rb.isBackward) return ra.isBackward - rb.isBackward;
+            if (ra.dist !== rb.dist) return ra.dist - rb.dist;
+            if (ra.isBackward !== rb.isBackward) return ra.isBackward - rb.isBackward;
+            return ra.idx - rb.idx;
+        });
+
+        return availableRooms[0].room.id;
+    }
+
+    if (bookedType) {
+        const typePicks = suggestRoomsForBooking({
+            checkIn,
+            checkOut,
+            bookedType,
+            unitCount: excludedList.length + 1,
+            excludeBookingId
+        }) || [];
+        const picked = typePicks.find(id => {
+            if (!id) return false;
+            const rm = resolveHotelRoom(id, activeRooms);
+            return rm && isRoomAvailable(rm);
+        });
+        if (picked) return picked;
+    }
+
+    return availableRooms[0].room.id;
+}
+
 if (typeof window !== 'undefined') {
     window.suggestRoomsForBooking = suggestRoomsForBooking;
+    window.suggestClosestAvailableRoom = suggestClosestAvailableRoom;
     window.matchCategoryName = matchCategoryName;
 }

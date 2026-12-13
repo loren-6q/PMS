@@ -188,9 +188,14 @@ export const renderDashboard = () => {
     if (ratesCard && !dashPcIn) {
         ratesCard.setAttribute('data-tip', 'dash.liveChecker');
         ratesCard.innerHTML = `
-            <div class="dash-title flex justify-between items-center text-indigo-700 border-indigo-200 pb-1 border-b">
+            <div class="dash-title flex justify-between items-center text-indigo-700 border-indigo-200 pb-1 border-b gap-1">
                 <span><i data-lucide="tags" size="12" class="inline mb-0.5"></i> Price Check</span>
-                <span class="text-[9px] font-black uppercase bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded border border-indigo-200">DEF Non-Ref</span>
+                <select id="dash-pc-plan" onchange="window.runDashPriceCheck()" class="text-[9px] font-black uppercase bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded border border-indigo-200 outline-none cursor-pointer">
+                    <option value="AUTO">Auto (EVT/DEF)</option>
+                    <option value="DEF_EVT_NON_REF">EVT Non-Ref</option>
+                    <option value="DEF_NON_REF">DEF Non-Ref</option>
+                    <option value="DIR_NON_REF">DIR Web</option>
+                </select>
             </div>
             <div class="flex gap-1 mt-1.5 mb-1.5 shrink-0">
                 <input type="date" id="dash-pc-in" class="w-full text-[9px] font-bold p-0.5 border border-indigo-300 rounded outline-none text-center" onchange="window.runDashPriceCheck()">
@@ -214,7 +219,7 @@ export const renderDashboard = () => {
     if (window.lucide) window.lucide.createIcons();
 };
 
-function resolveLinkedFallbackQuote(cat, checkIn, nights) {
+function resolveLinkedFallbackQuote(cat, checkIn, nights, planType = 'DEF_NON_REF', fallbackPlan = 'DEF_NON_REF') {
     const rels = window.masterPricing?.relationships || [];
     const catLower = String(cat || '').trim().toLowerCase();
     const rel = rels.find(r => {
@@ -225,30 +230,53 @@ function resolveLinkedFallbackQuote(cat, checkIn, nights) {
     if (!rel) return null;
 
     const anchorCat = rel.anchor || rel.source || rel.from || rel.roomA;
-    const anchorQuote = getCmStayQuote({ checkIn, nights, roomCategory: anchorCat, planType: 'DEF_NON_REF' });
+    const anchorQuote = getCmStayQuote({ checkIn, nights, roomCategory: anchorCat, planType, fallbackPlan });
     if (!anchorQuote || !anchorQuote.complete || anchorQuote.total === null) return null;
 
-    const op = rel.op || '+';
-    const val = parseFloat(rel.val) || 0;
+    const isEvtPlan = planType === 'DEF_EVT_NON_REF' || planType === 'DIR_EVT_NON_REF';
+    const op = isEvtPlan ? (rel.opFmp || rel.typeFmp || rel.op || rel.type || '+') : (rel.op || rel.type || '+');
+    const rawVal = isEvtPlan ? (rel.valFmp ?? rel.modifierFmp ?? rel.val ?? rel.modifier ?? 0) : (rel.val ?? rel.modifier ?? 0);
+    const val = parseFloat(rawVal) || 0;
     let derivedTotal = anchorQuote.total;
 
-    if (op === '+' || op === '+$') derivedTotal = anchorQuote.total + (val * nights);
-    else if (op === '-' || op === '-$') derivedTotal = Math.max(0, anchorQuote.total - (val * nights));
-    else if (op === '+%') derivedTotal = Math.round(anchorQuote.total * (1 + val / 100));
-    else if (op === '-%') derivedTotal = Math.round(anchorQuote.total * (1 - val / 100));
-    else if (op === '=') derivedTotal = val * nights;
+    if (op === '+' || op === '+$' || op === 'add') derivedTotal = anchorQuote.total + (val * nights);
+    else if (op === '-' || op === '-$' || op === 'sub') derivedTotal = Math.max(0, anchorQuote.total - (val * nights));
+    else if (op === '+%' || op === 'add_pct') derivedTotal = Math.round(anchorQuote.total * (1 + val / 100));
+    else if (op === '-%' || op === 'sub_pct') derivedTotal = Math.max(0, Math.round(anchorQuote.total * (1 - val / 100)));
+    else if (op === '=' || op === 'sync') derivedTotal = val * nights;
 
     return {
         complete: true,
         total: Math.round(derivedTotal),
+        hasFmpRates: anchorQuote.hasFmpRates,
+        hasEventPeak: anchorQuote.hasEventPeak,
         restrictions: anchorQuote.restrictions
     };
+}
+
+function getFullCmQuote(cat, cI, n, planType, fallbackPlan = 'DEF_NON_REF') {
+    let quote = getCmStayQuote({ checkIn: cI, nights: n, roomCategory: cat, planType, fallbackPlan });
+    if (!quote.complete || quote.total === null) {
+        const linkedQuote = resolveLinkedFallbackQuote(cat, cI, n, planType, fallbackPlan);
+        if (linkedQuote) {
+            quote = {
+                ...linkedQuote,
+                restrictions: {
+                    stop: quote.restrictions?.stop || linkedQuote.restrictions?.stop || false,
+                    cta: quote.restrictions?.cta || linkedQuote.restrictions?.cta || false,
+                    maxMinStay: Math.max(quote.restrictions?.maxMinStay || 0, linkedQuote.restrictions?.maxMinStay || 0)
+                }
+            };
+        }
+    }
+    return quote;
 }
 
 export const runDashPriceCheck = () => {
     const cI = $('dash-pc-in')?.value;
     const cO = $('dash-pc-out')?.value;
     const pax = Math.max(1, parseInt($('dash-pc-pax')?.value, 10) || 1);
+    const planMode = $('dash-pc-plan')?.value || 'AUTO';
     const resultsEl = $('dash-rates-list');
     if (!cI || !cO || !resultsEl) return;
 
@@ -260,6 +288,10 @@ export const runDashPriceCheck = () => {
     const n = Math.max(1, Math.round((parseYMD(cO) - parseYMD(cI)) / 86400000));
     const roomTypes = window.roomTypes || [];
     const hotelRooms = (window.hotelRooms || []).filter(r => !r.inactive);
+    const currencySym = window.currentPropertyConfig?.currencySymbol || '฿';
+    const isEventsEnabled = window.enableEventRates !== undefined
+        ? !!window.enableEventRates
+        : ((window.eventDates || window.fmpDates || []).length > 0);
 
     if (roomTypes.length === 0) {
         resultsEl.innerHTML = `<div class="text-center py-2 text-slate-400 font-bold uppercase text-[10px]">No room categories.</div>`;
@@ -267,18 +299,40 @@ export const runDashPriceCheck = () => {
     }
 
     resultsEl.innerHTML = roomTypes.map(cat => {
-        let quote = getCmStayQuote({ checkIn: cI, nights: n, roomCategory: cat, planType: 'DEF_NON_REF' });
-        if (!quote.complete || quote.total === null) {
-            const linkedQuote = resolveLinkedFallbackQuote(cat, cI, n);
-            if (linkedQuote) {
-                quote = {
-                    ...linkedQuote,
-                    restrictions: {
-                        stop: quote.restrictions?.stop || linkedQuote.restrictions?.stop || false,
-                        cta: quote.restrictions?.cta || linkedQuote.restrictions?.cta || false,
-                        maxMinStay: Math.max(quote.restrictions?.maxMinStay || 1, linkedQuote.restrictions?.maxMinStay || 1)
+        let quote;
+        let stdCompareQuote = null;
+        let usingEventRate = false;
+
+        if (planMode === 'DEF_EVT_NON_REF') {
+            quote = getFullCmQuote(cat, cI, n, 'DEF_EVT_NON_REF', 'DEF_NON_REF');
+            stdCompareQuote = getFullCmQuote(cat, cI, n, 'DEF_NON_REF', 'DEF_NON_REF');
+            usingEventRate = !!(quote.complete && (quote.hasFmpRates || quote.hasEventPeak));
+        } else if (planMode === 'DEF_NON_REF') {
+            quote = getFullCmQuote(cat, cI, n, 'DEF_NON_REF', 'DEF_NON_REF');
+        } else if (planMode === 'DIR_NON_REF') {
+            quote = getFullCmQuote(cat, cI, n, 'DIR_NON_REF', 'DIR_NON_REF');
+            if (isEventsEnabled) {
+                const dirEvtQuote = getFullCmQuote(cat, cI, n, 'DIR_EVT_NON_REF', 'DIR_NON_REF');
+                if (dirEvtQuote.complete && dirEvtQuote.total !== null && (dirEvtQuote.hasFmpRates || dirEvtQuote.hasEventPeak)) {
+                    if (!quote.complete || quote.total === null || dirEvtQuote.total <= quote.total) {
+                        stdCompareQuote = quote;
+                        quote = dirEvtQuote;
+                        usingEventRate = true;
                     }
-                };
+                }
+            }
+        } else {
+            // AUTO: compare DEF Standard vs DEF Event when event pricing is active
+            quote = getFullCmQuote(cat, cI, n, 'DEF_NON_REF', 'DEF_NON_REF');
+            if (isEventsEnabled) {
+                const evtQuote = getFullCmQuote(cat, cI, n, 'DEF_EVT_NON_REF', 'DEF_NON_REF');
+                if (evtQuote.complete && evtQuote.total !== null && (evtQuote.hasFmpRates || evtQuote.hasEventPeak)) {
+                    if (!quote.complete || quote.total === null || evtQuote.total <= quote.total) {
+                        stdCompareQuote = quote;
+                        quote = evtQuote;
+                        usingEventRate = true;
+                    }
+                }
             }
         }
 
@@ -288,6 +342,7 @@ export const runDashPriceCheck = () => {
         const unitsNeeded = Math.max(1, Math.ceil(pax / maxPaxPerUnit));
 
         const badges = [];
+        if (usingEventRate) badges.push(`<span class="px-1 py-0.2 rounded bg-pink-100 text-pink-700 border border-pink-300 text-[8.5px] font-black uppercase">EVT</span>`);
         if (quote.restrictions.stop) badges.push(`<span class="px-1 py-0.2 rounded bg-rose-100 text-rose-700 border border-rose-300 text-[8.5px] font-black uppercase">STOP</span>`);
         if (quote.restrictions.cta) badges.push(`<span class="px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[8.5px] font-black uppercase">CTA</span>`);
         if (quote.restrictions.maxMinStay > n) badges.push(`<span class="px-1 py-0.2 rounded bg-indigo-100 text-indigo-700 border border-indigo-300 text-[8.5px] font-black uppercase">Min ${quote.restrictions.maxMinStay}n</span>`);
@@ -295,10 +350,14 @@ export const runDashPriceCheck = () => {
         let priceHtml = `<span class="text-slate-400 font-bold text-[10px]">No Rate</span>`;
         if (quote.complete && quote.total !== null) {
             const multiUnitTotal = quote.total * unitsNeeded;
+            const stdCompareTotal = (usingEventRate && stdCompareQuote?.complete && stdCompareQuote.total !== null && stdCompareQuote.total !== quote.total)
+                ? stdCompareQuote.total * unitsNeeded
+                : null;
             priceHtml = `
                 <div class="text-right leading-tight">
-                    <div class="text-[11px] font-black text-indigo-700">฿${multiUnitTotal.toLocaleString()}</div>
-                    ${unitsNeeded > 1 ? `<div class="text-[8.5px] font-bold text-slate-500">${unitsNeeded}× ฿${quote.total.toLocaleString()}</div>` : ''}
+                    <div class="text-[11px] font-black ${usingEventRate ? 'text-pink-700' : 'text-indigo-700'}">${currencySym}${multiUnitTotal.toLocaleString()}</div>
+                    ${stdCompareTotal !== null ? `<div class="text-[8.5px] font-bold text-slate-400 line-through">Std ${currencySym}${stdCompareTotal.toLocaleString()}</div>` : ''}
+                    ${unitsNeeded > 1 ? `<div class="text-[8.5px] font-bold text-slate-500">${unitsNeeded}× ${currencySym}${quote.total.toLocaleString()}</div>` : ''}
                 </div>
             `;
         }
