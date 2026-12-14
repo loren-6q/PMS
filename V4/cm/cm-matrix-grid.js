@@ -569,16 +569,8 @@ export function handleCellPriceChange(e, dateStr, room) {
 
     if (val === "" || isNaN(parseFloat(val))) {
         delete rData.isOverride.std;
-        if (rData._syncedStd !== undefined && rData._syncedStd !== "" && !isNaN(rData._syncedStd)) {
-            rData.std = rData._syncedStd;
-        } else {
-            delete rData.std;
-        }
-
-        if (window.editMode === 'ripple') {
-            const anchors = new Set((window.masterPricing.relationships || []).map(r => r.anchor || r.source || r.from));
-            anchors.forEach(a => { if (a && a !== 'unlinked') rippleDay(dateStr, a, true, 'rates'); });
-        }
+        delete rData.std;
+        delete rData._syncedStd;
     } else {
         rData.std = roundCurrency(parseFloat(val));
         rData.isOverride.std = true;
