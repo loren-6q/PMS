@@ -180,6 +180,10 @@ export function parseOtaClipboardText(rawText) {
 
         result.rooms = assignedRooms;
         result.room = assignedRooms[0] || "";
+        const expectedUnits = Math.max(1, result.unitCount || 1);
+        if (assignedRooms.filter(Boolean).length < expectedUnits && (result.bookedType || (result.bookedTypes && result.bookedTypes.length))) {
+            result._unassignedRoomsWarning = true;
+        }
 
         return result;
     }

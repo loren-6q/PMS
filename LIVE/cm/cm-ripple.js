@@ -33,56 +33,68 @@ export function applyMath(baseVal, type, modifier, isReverse = false) {
 
 export { getNearestEvent };
 
-// --- Resolve Single-Night CM Rate ('DEF_NON_REF' | 'DIR_NON_REF' | 'DEF_EVT_NON_REF') ---
-export function getCmNightRate(dateStr, roomCategory, planType = 'DEF_NON_REF') {
+// --- Resolve Single-Night CM Rate ('DEF_NON_REF' | 'DIR_NON_REF' | 'DEF_EVT_NON_REF' | 'DIR_EVT_NON_REF') ---
+function applyDirectChannelRule(baseRate) {
+    if (baseRate === null || baseRate === undefined || isNaN(parseFloat(baseRate))) return null;
+    let computed = parseFloat(baseRate);
+    const rulesList = window.pricingRules?.channelRules || [];
+    let rule = rulesList.find(r => resolveChannelCode(r.code) === 'WEB')
+            || window.pricingRules?.channels?.['WEB']
+            || window.pricingRules?.channels?.['DIR']
+            || window.pricingRules?.channels?.['DIRECT'];
+
+    if (!rule) {
+        const legacyDirPct = parseFloat(window.pricingRules?.directDiscountPct ?? window.pricingRules?.webDiscountPct);
+        if (!isNaN(legacyDirPct) && legacyDirPct !== 0) {
+            rule = { op: '-%', val: Math.abs(legacyDirPct) };
+        }
+    }
+
+    if (rule) {
+        const op = rule.op || rule.type || 'sync';
+        const val = rule.val ?? (rule.markupPct || 0);
+        computed = applyMath(computed, op, val);
+    }
+    return roundCurrency(computed);
+}
+
+export function getCmNightRate(dateStr, roomCategory, planType = 'DEF_NON_REF', options = {}) {
     const timeline = window.masterPricing?.timeline || {};
     const dayObj = timeline[dateStr] || {};
     const allRooms = window.roomTypes || [];
     const canonicalRoom = resolveRoomCategory(roomCategory, allRooms) || roomCategory;
-    const roomObj = dayObj[canonicalRoom] || {};
+    const roomObj = dayObj[canonicalRoom] || dayObj[roomCategory] || {};
+    const eventsList = (window.eventDates && window.eventDates.length) ? window.eventDates : (window.fmpDates || []);
 
-    if (planType === 'DEF_EVT_NON_REF') {
+    if (planType === 'DEF_EVT_NON_REF' || planType === 'DIR_EVT_NON_REF') {
+        const applyDir = planType === 'DIR_EVT_NON_REF';
         if (roomObj.fmp !== undefined && roomObj.fmp !== "" && !isNaN(parseFloat(roomObj.fmp))) {
-            return roundCurrency(parseFloat(roomObj.fmp));
+            const rawFmp = roundCurrency(parseFloat(roomObj.fmp));
+            return applyDir ? applyDirectChannelRule(rawFmp) : rawFmp;
         }
         // On peak day, event rate equals peak standard rate if fmp is blank
         const dMs = parseYMD(dateStr);
-        if (dMs && getNearestEvent(dMs) === 0 && roomObj.std !== undefined && roomObj.std !== "" && !isNaN(parseFloat(roomObj.std))) {
-            return roundCurrency(parseFloat(roomObj.std));
+        if (dMs && getNearestEvent(dMs, eventsList) === 0 && roomObj.std !== undefined && roomObj.std !== "" && !isNaN(parseFloat(roomObj.std))) {
+            const rawPeak = roundCurrency(parseFloat(roomObj.std));
+            return applyDir ? applyDirectChannelRule(rawPeak) : rawPeak;
         }
-        // Outside event curve dates, fall back to DIR Non-Ref rate
-        return getCmNightRate(dateStr, canonicalRoom, 'DIR_NON_REF');
+        // Outside event curve dates, fall back cleanly
+        const fallback = options?.fallbackPlan || 'DIR_NON_REF';
+        return getCmNightRate(dateStr, canonicalRoom, fallback, options);
     }
 
     if (roomObj.std === undefined || roomObj.std === "" || isNaN(parseFloat(roomObj.std))) return null;
-    let computed = parseFloat(roomObj.std);
+    const stdRate = roundCurrency(parseFloat(roomObj.std));
 
     if (planType === 'DIR_NON_REF') {
-        const rulesList = window.pricingRules?.channelRules || [];
-        let rule = rulesList.find(r => resolveChannelCode(r.code) === 'WEB')
-                || window.pricingRules?.channels?.['WEB']
-                || window.pricingRules?.channels?.['DIR']
-                || window.pricingRules?.channels?.['DIRECT'];
-
-        if (!rule) {
-            const legacyDirPct = parseFloat(window.pricingRules?.directDiscountPct ?? window.pricingRules?.webDiscountPct);
-            if (!isNaN(legacyDirPct) && legacyDirPct !== 0) {
-                rule = { op: '-%', val: Math.abs(legacyDirPct) };
-            }
-        }
-
-        if (rule) {
-            const op = rule.op || rule.type || 'sync';
-            const val = rule.val ?? (rule.markupPct || 0);
-            computed = applyMath(computed, op, val);
-        }
+        return applyDirectChannelRule(stdRate);
     }
 
-    return roundCurrency(computed);
+    return stdRate;
 }
 
 // --- Compute Multi-Night CM Stay Quote & Restrictions ---
-export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = 'DEF_NON_REF' } = {}) {
+export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = 'DEF_NON_REF', fallbackPlan = null } = {}) {
     const startMs = parseYMD(checkIn);
     const numNights = Math.max(1, parseInt(nights, 10) || 1);
     if (!startMs || !roomCategory) {
@@ -93,6 +105,8 @@ export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = '
             total: null,
             avgNightly: null,
             nightly: [],
+            hasFmpRates: false,
+            hasEventPeak: false,
             restrictions: { stop: false, cta: false, maxMinStay: 0 }
         };
     }
@@ -100,6 +114,8 @@ export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = '
     const timeline = window.masterPricing?.timeline || {};
     const allRooms = window.roomTypes || [];
     const canonicalRoom = resolveRoomCategory(roomCategory, allRooms) || roomCategory;
+    const eventsList = (window.eventDates && window.eventDates.length) ? window.eventDates : (window.fmpDates || []);
+    const isEvtPlan = planType === 'DEF_EVT_NON_REF' || planType === 'DIR_EVT_NON_REF';
 
     let total = 0;
     let foundNights = 0;
@@ -107,16 +123,49 @@ export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = '
     let stop = false;
     let cta = false;
     let maxMinStay = 0;
+    let hasFmpRates = false;
+    let hasEventPeak = false;
 
     for (let i = 0; i < numNights; i++) {
-        const dStr = new Date(startMs + (i * 86400000)).toISOString().split('T')[0];
-        const rate = getCmNightRate(dStr, canonicalRoom, planType);
-        const dayRoom = timeline[dStr]?.[canonicalRoom] || {};
-        const globalObj = timeline[dStr]?.GLOBAL || {};
+        const dMs = startMs + (i * 86400000);
+        const dStr = new Date(dMs).toISOString().split('T')[0];
+        const rate = getCmNightRate(dStr, canonicalRoom, planType, { fallbackPlan });
+        const dayObj = timeline[dStr] || {};
+        const dayRoom = dayObj[canonicalRoom] || dayObj[roomCategory] || {};
+        const globalObj = dayObj.GLOBAL || {};
+        const evtRestr = dayObj.evtRestrictions || {};
 
-        if (dayRoom.stop || globalObj.stop) stop = true;
-        if (i === 0 && (dayRoom.cta || globalObj.cta)) cta = true;
-        const mStay = parseInt(dayRoom.min_arr || dayRoom.min || globalObj.min_arr || globalObj.min || 0, 10) || 0;
+        if (dayRoom.fmp !== undefined && dayRoom.fmp !== "" && !isNaN(parseFloat(dayRoom.fmp))) {
+            hasFmpRates = true;
+        }
+        if (getNearestEvent(dMs, eventsList) === 0) {
+            hasEventPeak = true;
+        }
+
+        const nightStop = (isEvtPlan && (dayRoom.evt_stop ?? evtRestr.stop))
+            ? true
+            : Boolean(dayRoom.stop || dayRoom.stopSell || globalObj.stop);
+        if (nightStop) stop = true;
+
+        if (i === 0) {
+            const nightCta = (isEvtPlan && dayRoom.evt_cta !== undefined && dayRoom.evt_cta !== null && dayRoom.evt_cta !== "")
+                ? Boolean(dayRoom.evt_cta)
+                : ((isEvtPlan && evtRestr.cta !== undefined && evtRestr.cta !== null && evtRestr.cta !== "")
+                    ? Boolean(evtRestr.cta)
+                    : Boolean(dayRoom.cta || globalObj.cta));
+            if (nightCta) cta = true;
+        }
+
+        const pickFirstVal = (...vals) => {
+            for (const v of vals) {
+                if (v !== undefined && v !== null && v !== "") return parseInt(v, 10) || 0;
+            }
+            return 0;
+        };
+
+        const mStay = isEvtPlan
+            ? pickFirstVal(dayRoom.evt_min_arr, dayRoom.evt_min, evtRestr.min_arr, evtRestr.min, dayRoom.min_arr, dayRoom.min, globalObj.min_arr, globalObj.min)
+            : pickFirstVal(dayRoom.min_arr, dayRoom.min, globalObj.min_arr, globalObj.min);
         if (mStay > maxMinStay) maxMinStay = mStay;
 
         nightly.push({ date: dStr, rate });
@@ -137,50 +186,70 @@ export function getCmStayQuote({ checkIn, nights = 1, roomCategory, planType = '
         total: roundedTotal,
         avgNightly,
         nightly,
+        hasFmpRates,
+        hasEventPeak,
         restrictions: { stop, cta, maxMinStay }
     };
 }
 
-// --- Compute Derived Rate Plan Price (With Channel, Policy & Promo Rules) ---
-export function computeDynamicPlanRate(dateStr, room, ratePlan) {
+// --- Compute Derived Rate Plan Price (With LOS, Channel, Policy & Promo Rules) ---
+export function computeLosBreakdown(dateStr, room, ratePlan) {
     if (!ratePlan) return null;
     const dayObj = (window.masterPricing && window.masterPricing.timeline) ? (window.masterPricing.timeline[dateStr] || {}) : {};
     const roomObj = dayObj[room] || {};
     const isEvents = typeof window.isEventPricingEnabled === 'function' ? window.isEventPricingEnabled() : false;
 
     const isEvtProduct = isEventRatePlan(ratePlan);
-    const isRefPolicy = (ratePlan.policy === 'ref') || (/ref|refundable/i.test(ratePlan.ratePlanTitle || '') && !/non-?ref/i.test(ratePlan.ratePlanTitle || ''));
+    const isRefPolicy = (ratePlan.policy === 'ref' || ratePlan.policy === 'event-ref')
+        || (/ref|refundable/i.test(ratePlan.ratePlanTitle || '') && !/non-?ref/i.test(ratePlan.ratePlanTitle || ''));
 
-    const basePrice = (isEvtProduct && isEvents && roomObj.fmp !== undefined && roomObj.fmp !== "")
+    const rawBasePrice = (isEvtProduct && isEvents && roomObj.fmp !== undefined && roomObj.fmp !== "")
         ? roomObj.fmp
         : roomObj.std;
 
-    if (basePrice === undefined || basePrice === "" || isNaN(parseFloat(basePrice))) return null;
-    let computed = parseFloat(basePrice);
+    if (rawBasePrice === undefined || rawBasePrice === "" || isNaN(parseFloat(rawBasePrice))) return null;
+    const basePrice = parseFloat(rawBasePrice);
+    let computed = basePrice;
 
+    // 1. Optional Length-of-Stay (Weekly / Monthly) Discount on Base Net
+    const eventsSet = new Set(window.eventDates || []);
+    const isEventDate = isEvents && eventsSet.has(dateStr);
+    const isLosPlan = !!ratePlan.isLos;
+    const rawLosDisc = isLosPlan ? Math.max(0, Math.min(95, parseFloat(ratePlan.losDiscountPct) || 0)) : 0;
+    const appliedLosDiscPct = (isLosPlan && !(ratePlan.losExcludeEvents && isEventDate)) ? rawLosDisc : 0;
+    if (appliedLosDiscPct > 0) {
+        computed = applyMath(computed, '-%', appliedLosDiscPct);
+    }
+    const afterLosNet = roundCurrency(computed);
+
+    // 2. Channel Rule (Commission Markup / Direct Discount)
     const rawChan = ratePlan.channel || 'DEF';
     const chanCode = resolveChannelCode(rawChan);
+    let channelRule = null;
 
     if (chanCode !== 'DEF') {
         const rulesList = window.pricingRules?.channelRules || [];
-        let rule = rulesList.find(r => resolveChannelCode(r.code) === chanCode)
-                || window.pricingRules?.channels?.[chanCode]
-                || window.pricingRules?.channels?.[rawChan];
+        channelRule = rulesList.find(r => resolveChannelCode(r.code) === chanCode)
+                   || window.pricingRules?.channels?.[chanCode]
+                   || window.pricingRules?.channels?.[rawChan]
+                   || null;
 
-        if (!rule && chanCode === 'WEB') {
+        if (!channelRule && chanCode === 'WEB') {
             const legacyDirPct = parseFloat(window.pricingRules?.directDiscountPct ?? window.pricingRules?.webDiscountPct);
             if (!isNaN(legacyDirPct) && legacyDirPct !== 0) {
-                rule = { op: '-%', val: Math.abs(legacyDirPct) };
+                channelRule = { op: '-%', val: Math.abs(legacyDirPct) };
             }
         }
 
-        if (rule) {
-            const op = rule.op || rule.type || 'sync';
-            const val = rule.val ?? (rule.markupPct || 0);
+        if (channelRule) {
+            const op = channelRule.op || channelRule.type || 'sync';
+            const val = channelRule.val ?? (channelRule.markupPct || 0);
             computed = applyMath(computed, op, val);
         }
     }
+    const afterChannel = roundCurrency(computed);
 
+    // 3. Cancellation Policy Markup
     if (isRefPolicy) {
         const rType = (isEvtProduct && isEvents)
             ? (window.pricingRules?.evtRefType || '+%')
@@ -190,19 +259,74 @@ export function computeDynamicPlanRate(dateStr, room, ratePlan) {
             : (window.pricingRules?.stdRefVal ?? window.pricingRules?.stdRefundableMarkup ?? 25);
         computed = applyMath(computed, rType, rVal);
     }
+    const afterPolicy = roundCurrency(computed);
 
-    const { multiplier } = evaluatePromoStack(dateStr, chanCode, room);
-    computed *= multiplier;
+    // 4. Margin-Preserving OTA Promo Compensation
+    const losMinNights = isLosPlan ? Math.max(1, parseInt(ratePlan.losMinNights, 10) || 7) : 1;
+    const promoMode = isLosPlan ? (ratePlan.losPromoMode || 'inherit') : 'inherit';
+    const promoResult = evaluatePromoStack(dateStr, chanCode, room, null, {
+        stayNights: losMinNights,
+        promoMode,
+        includedPromoIds: Array.isArray(ratePlan.losIncludedPromoIds) ? ratePlan.losIncludedPromoIds : null
+    });
 
-    return roundCurrency(computed);
+    computed *= promoResult.multiplier;
+    const pushedRate = roundCurrency(computed);
+
+    // What guest actually pays if full active channel promos apply on the OTA side
+    const fullChannelStack = evaluatePromoStack(dateStr, chanCode, room, null, { stayNights: losMinNights, promoMode: 'inherit' });
+    const fullRemainingFactor = fullChannelStack.effectiveDiscountPct > 0
+        ? (1 - (fullChannelStack.effectiveDiscountPct / 100))
+        : 1;
+    const appliedRemainingFactor = promoResult.effectiveDiscountPct > 0
+        ? (1 - (promoResult.effectiveDiscountPct / 100))
+        : 1;
+
+    return {
+        basePrice: roundCurrency(basePrice),
+        isLosPlan,
+        losMinNights,
+        appliedLosDiscPct,
+        afterLosNet,
+        chanCode,
+        channelRule,
+        afterChannel,
+        isRefPolicy,
+        afterPolicy,
+        promoMode,
+        promoResult,
+        fullChannelStack,
+        pushedRate,
+        guestPaysIfPlanPromosOnly: roundCurrency(pushedRate * appliedRemainingFactor),
+        guestPaysIfFullChannelPromosApply: roundCurrency(pushedRate * fullRemainingFactor)
+    };
+}
+
+export function computeDynamicPlanRate(dateStr, room, ratePlan) {
+    const breakdown = computeLosBreakdown(dateStr, room, ratePlan);
+    return breakdown ? breakdown.pushedRate : null;
 }
 
 // --- Evaluate Margin-Preserving OTA Promo Stack ---
-export function evaluatePromoStack(dateStr, chanCode, room, asOfDateStr = null) {
+export function evaluatePromoStack(dateStr, chanCode, room, asOfDateStr = null, options = {}) {
+    const emptyRes = { applied: [], winner: null, superseded: [], stackable: [], multiplier: 1, effectiveDiscountPct: 0, totalMarkupPct: 0 };
     const resolvedChan = resolveChannelCode(chanCode);
     if (!resolvedChan || resolvedChan === 'DEF' || resolvedChan === 'WEB') {
-        return { applied: [], winner: null, superseded: [], stackable: [], multiplier: 1, effectiveDiscountPct: 0, totalMarkupPct: 0 };
+        return emptyRes;
     }
+
+    const promoMode = options?.promoMode || 'inherit';
+    if (promoMode === 'none') {
+        return emptyRes;
+    }
+
+    const stayNights = Math.max(1, parseInt(options?.stayNights, 10) || 1);
+    const includedSet = (promoMode === 'custom' && Array.isArray(options?.includedPromoIds))
+        ? new Set(options.includedPromoIds)
+        : null;
+    const excludedSet = Array.isArray(options?.excludedPromoIds)
+        ? new Set(options.excludedPromoIds)
+        : null;
 
     const asOf = asOfDateStr || getLocalYMD(new Date());
     const eventsSet = new Set(window.eventDates || []);
@@ -210,6 +334,11 @@ export function evaluatePromoStack(dateStr, chanCode, room, asOfDateStr = null) 
     const matching = (window.promoRules || []).filter(pr => {
         if (!pr || !pr.active || !pr.channel || pr.channel === 'ALL') return false;
         if (resolveChannelCode(pr.channel) !== resolvedChan) return false;
+        if (includedSet && !includedSet.has(pr.id)) return false;
+        if (excludedSet && excludedSet.has(pr.id)) return false;
+
+        const minNights = Math.max(1, parseInt(pr.minNights, 10) || 1);
+        if (stayNights < minNights) return false;
 
         const scopes = Array.isArray(pr.scopes) && pr.scopes.length ? pr.scopes : [pr.scope || 'ALL'];
         const isScopeMatch = scopes.includes('ALL') || (room && scopes.includes(room));
@@ -362,6 +491,7 @@ if (typeof window !== 'undefined') {
     window.getNearestEvent = getNearestEvent;
     window.getCmNightRate = getCmNightRate;
     window.getCmStayQuote = getCmStayQuote;
+    window.computeLosBreakdown = computeLosBreakdown;
     window.computeDynamicPlanRate = computeDynamicPlanRate;
     window.evaluatePromoStack = evaluatePromoStack;
     window.rippleDay = rippleDay;

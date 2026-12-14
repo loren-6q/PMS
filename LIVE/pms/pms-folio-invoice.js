@@ -4,6 +4,7 @@
 // ==========================================================================
 
 import { parseYMD, getLocalYMD } from '../core/dates.js';
+import { getCurrencySymbol, formatCurrency, roundCurrency } from '../core/money.js';
 import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName } from '../core/properties.js';
 
 // --- DOM Selector Helpers ---
@@ -12,45 +13,156 @@ const $$ = s => document.querySelectorAll(s);
 
 const DEFAULT_WW_ICON = "../gfx/WWicon.png";
 
+const escHtml = str => String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+function parseAddonEntriesFromNotes(notes, fallbackDate, currencyCode) {
+    if (!notes || typeof notes !== 'string') return [];
+    const results = [];
+    const lines = notes.split(/\r?\n/);
+    for (const rawLine of lines) {
+        const match = rawLine.match(/^\s*Add-ons?\s*:\s*(.+)$/i);
+        if (!match) continue;
+        const parts = match[1].split(/,(?![^()]*\))/).map(s => s.trim()).filter(Boolean);
+        for (const part of parts) {
+            const amtMatch = part.match(/^(.*?)\s*\(\s*(?:[A-Z]{3}\s*)?[฿$€£¥₩₫]?\s*([0-9,]+(?:\.[0-9]+)?)\s*\)\s*$/i);
+            if (amtMatch) {
+                const desc = amtMatch[1].trim();
+                const amt = roundCurrency(parseFloat(amtMatch[2].replace(/,/g, '')), currencyCode);
+                if (desc && amt > 0) {
+                    results.push({ desc, amt, qty: 1, unitPrice: amt, date: fallbackDate });
+                }
+            }
+        }
+    }
+    return results;
+}
+
+export function extractInvoiceExtraCharges(booking, fallbackDate, currencyCode = 'THB') {
+    if (!booking || typeof booking !== 'object') return [];
+
+    const rawList = Array.isArray(booking.extraCharges)
+        ? booking.extraCharges
+        : (Array.isArray(booking.addons)
+            ? booking.addons
+            : (Array.isArray(booking.addOns)
+                ? booking.addOns
+                : (Array.isArray(booking.services) ? booking.services : null)));
+
+    if (rawList && rawList.length > 0) {
+        return rawList
+            .map((c, idx) => {
+                if (!c || typeof c !== 'object') return null;
+                const desc = String(c.desc || c.description || c.name || c.title || 'Folio Service').trim();
+                const rawQty = parseFloat(c.qty ?? c.quantity ?? 1);
+                const qty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : 1;
+                const rawAmt = parseFloat(c.amt ?? c.amount ?? c.total_price ?? c.total ?? c.price);
+                if (!Number.isFinite(rawAmt)) return null;
+                const lineTotal = roundCurrency(rawAmt, currencyCode);
+                const unitPrice = roundCurrency(qty > 0 ? (lineTotal / qty) : lineTotal, currencyCode);
+                return {
+                    id: c.id || `chg_ext_${idx}`,
+                    desc,
+                    qty,
+                    unitPrice,
+                    amt: lineTotal,
+                    date: c.date || fallbackDate
+                };
+            })
+            .filter(Boolean);
+    }
+
+    // Legacy fallback: only parse snapshot text when structured extraCharges was never saved
+    if (booking.extraCharges === undefined && booking.notes) {
+        const parsed = parseAddonEntriesFromNotes(booking.notes, fallbackDate, currencyCode).map((item, idx) => ({
+            ...item,
+            id: `chg_note_${idx}`
+        }));
+        const parsedSum = parsed.reduce((sum, item) => sum + item.amt, 0);
+        const bookTotal = parseFloat(booking.totalPrice) || 0;
+        if (parsed.length > 0 && (bookTotal <= 0 || parsedSum <= bookTotal + 0.01)) {
+            return parsed;
+        }
+    }
+
+    return [];
+}
+
 // --------------------------------------------------------------------------
 // 1. PRINTABLE FOLIO INVOICE & RECEIPT GENERATOR
 // --------------------------------------------------------------------------
 
-export const generateGuestInvoice = () => {
-    const guestId = $('guest-id')?.value;
+export const generateGuestInvoice = (targetBooking = null) => {
+    const guestId = $('guest-id')?.value || '';
     const staffList = window.staff || [];
-    let booking = staffList.find(s => s.id === guestId);
+    const storedBooking = (targetBooking && typeof targetBooking === 'object')
+        ? targetBooking
+        : (typeof targetBooking === 'string'
+            ? staffList.find(s => s.id === targetBooking)
+            : staffList.find(s => s.id === guestId));
 
-    if (!booking) {
-        const total = parseFloat($('total-price')?.value) || 0;
+    const modalEl = $('guest-modal');
+    const isModalOpen = Boolean(
+        modalEl && (modalEl.classList.contains('active') || modalEl.style.display === 'flex')
+    );
+    const shouldUseLiveModal = !storedBooking || (isModalOpen && (!guestId || storedBooking.id === guestId));
+
+    let booking = storedBooking ? { ...storedBooking } : {};
+    if (shouldUseLiveModal) {
         const rList = Array.from($$('.assigned-room-select') || []).map(s => s.value).filter(Boolean);
+        const livePaymentRows = Array.from($$('.payment-row') || []);
+        const hasLivePaymentDom = Boolean($('payments-list'));
+        const livePayments = hasLivePaymentDom
+            ? livePaymentRows.map(r => ({
+                date: r.querySelector('.pay-date')?.value || '',
+                amt: Number(r.querySelector('.pay-amt')?.value) || 0,
+                method: r.querySelector('.pay-method')?.value || 'cash'
+            }))
+            : (Array.isArray(booking.payments) ? booking.payments : []);
+
+        const liveTotalRaw = $('total-price')?.value;
+        const liveTotal = (liveTotalRaw !== undefined && liveTotalRaw !== '' && !isNaN(parseFloat(liveTotalRaw)))
+            ? parseFloat(liveTotalRaw)
+            : (parseFloat(booking.totalPrice) || 0);
+
+        const liveExtraCharges = Array.isArray(window.activeExtraCharges)
+            ? [...window.activeExtraCharges]
+            : (Array.isArray(booking.extraCharges) ? [...booking.extraCharges] : undefined);
+
         booking = {
-            id: guestId || 'DRAFT',
-            bookId: $('booking-id')?.value || guestId || 'DIRECT',
-            firstName: $('first-name')?.value || 'Guest',
-            lastName: $('last-name')?.value || '',
-            phone: $('phone')?.value || '',
-            email: $('email')?.value || '',
-            country: $('guest-country')?.value || '',
-            checkIn: $('check-in')?.value || getLocalYMD(new Date()),
-            checkOut: $('check-out')?.value || getLocalYMD(new Date()),
-            bookedType: $('booked-type')?.value || 'Standard Room',
-            room: rList[0] || 'Unassigned',
-            rooms: rList,
-            totalPrice: total,
-            payments: window.activePayments || [],
-            extraCharges: window.activeExtraCharges || [],
-            source: $('booking-source')?.value || 'Direct',
-            pax: parseInt($('pax-count')?.value, 10) || 1
+            ...booking,
+            id: guestId || booking.id || 'DRAFT',
+            bookId: $('booking-id')?.value || booking.bookId || guestId || 'DIRECT',
+            firstName: $('first-name')?.value ?? booking.firstName ?? 'Guest',
+            lastName: $('last-name')?.value ?? booking.lastName ?? '',
+            phone: $('phone')?.value ?? booking.phone ?? '',
+            email: $('email')?.value ?? booking.email ?? '',
+            country: $('guest-country')?.value ?? booking.country ?? '',
+            checkIn: $('check-in')?.value || booking.checkIn || getLocalYMD(new Date()),
+            checkOut: $('check-out')?.value || booking.checkOut || getLocalYMD(new Date()),
+            bookedType: $('booked-type')?.value || booking.bookedType || 'Standard Room',
+            room: rList[0] || booking.room || 'Unassigned',
+            rooms: rList.length > 0 ? rList : (Array.isArray(booking.rooms) ? booking.rooms : []),
+            totalPrice: liveTotal,
+            payments: livePayments,
+            ...(liveExtraCharges !== undefined ? { extraCharges: liveExtraCharges } : {}),
+            source: $('booking-source')?.value || booking.source || 'Direct',
+            pax: parseInt($('pax-count')?.value, 10) || booking.pax || 1,
+            notes: $('guest-notes')?.value ?? booking.notes ?? ''
         };
     }
 
     const curProp = window.currentPropertyConfig || {};
-    const curPropId = toCanonicalPropId(window.currentPropertyId || '');
+    const curPropId = toCanonicalPropId(window.currentPropertyId || booking.property || '');
     const propertyName = curProp.name || curProp.title || (curPropId || 'PROPERTY').toUpperCase();
     const propertySubtitle = curProp.subtitle || curProp.tagline || "";
     const propertyAddress = curProp.address || "";
-    const currencySym = curProp.currencySymbol || (curProp.currency === 'USD' ? '$' : (curProp.currency === 'EUR' ? '€' : (curProp.currency === 'GBP' ? '£' : '฿')));
+    const currencyCode = String(curProp.currency || 'THB').toUpperCase().trim();
+    const currencySym = curProp.currencySymbol || getCurrencySymbol(currencyCode);
 
     const activeLogoUrl = curProp.iconUrl || curProp.logoUrl || DEFAULT_WW_ICON;
 
@@ -65,8 +177,12 @@ export const generateGuestInvoice = () => {
     const nights = Math.max(1, Math.round((outMs - inMs) / 86400000)) || 1;
 
     const hotelRooms = window.hotelRooms || [];
-    const rList = (booking.rooms && booking.rooms.length > 0) ? booking.rooms : [booking.room].filter(Boolean);
-    const roomListStr = rList.length > 0 ? rList.map(rid => getRoomDisplayName(rid, hotelRooms)).join(', ') : (booking.room || 'Room / Bed Assigned');
+    const rList = (Array.isArray(booking.rooms) && booking.rooms.length > 0)
+        ? booking.rooms.filter(Boolean)
+        : [booking.room].filter(Boolean);
+    const roomListStr = rList.length > 0
+        ? rList.map(rid => getRoomDisplayName(rid, hotelRooms)).join(', ')
+        : (booking.room || 'Room / Bed Assigned');
 
     const resolvedTypes = [];
     rList.forEach(rid => {
@@ -81,16 +197,26 @@ export const generateGuestInvoice = () => {
         if (cleanCategory.includes('(')) cleanCategory = cleanCategory.split('(')[0].trim();
     }
 
-    const rawPayments = Array.isArray(booking.payments) ? booking.payments : [];
-    const extraCharges = Array.isArray(booking.extraCharges) ? booking.extraCharges : [];
-    const totalExtra = extraCharges.reduce((sum, c) => sum + (parseFloat(c.amt || c.amount) || 0), 0);
-    const accommodationTotal = Math.max(0, (parseFloat(booking.totalPrice) || 0) - totalExtra);
-    const grandTotal = parseFloat(booking.totalPrice) || 0;
-    const totalPaid = rawPayments.reduce((sum, p) => sum + (parseFloat(p.amt) || 0), 0);
-    const balanceDue = Number((grandTotal - totalPaid).toFixed(2));
-
-    const invoiceNumber = `INV-${(booking.bookId || booking.id || '0000').replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase()}`;
     const issueDate = getLocalYMD(new Date());
+    const rawPayments = Array.isArray(booking.payments) ? booking.payments : [];
+    const extraCharges = extractInvoiceExtraCharges(booking, booking.checkIn || issueDate, currencyCode);
+    const totalExtra = roundCurrency(
+        extraCharges.reduce((sum, c) => sum + (parseFloat(c.amt) || 0), 0),
+        currencyCode
+    );
+    const rawBookingTotal = roundCurrency(parseFloat(booking.totalPrice) || 0, currencyCode);
+    const accommodationTotal = roundCurrency(Math.max(0, rawBookingTotal - totalExtra), currencyCode);
+    const grandTotal = totalExtra > rawBookingTotal
+        ? roundCurrency(accommodationTotal + totalExtra, currencyCode)
+        : rawBookingTotal;
+    const totalPaid = roundCurrency(
+        rawPayments.reduce((sum, p) => sum + (parseFloat(p.amt) || 0), 0),
+        currencyCode
+    );
+    const balanceDue = roundCurrency(grandTotal - totalPaid, currencyCode);
+
+    const fmt = val => `${currencySym}${formatCurrency(val, currencyCode, false)}`;
+    const invoiceNumber = `INV-${String(booking.bookId || booking.id || '0000').replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase()}`;
 
     const cleanPayments = [];
     const groupedOta = {};
@@ -130,15 +256,17 @@ export const generateGuestInvoice = () => {
         cleanPayments.unshift({
             date: item.date,
             method: item.method,
-            amt: Number(item.amt.toFixed(2))
+            amt: roundCurrency(item.amt, currencyCode)
         });
     });
+
+    const guestFullName = `${booking.firstName || ''} ${booking.lastName || ''}`.trim() || 'Guest';
 
     const printHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Invoice - ${booking.firstName} ${booking.lastName} (${invoiceNumber})</title>
+    <title>Invoice - ${escHtml(guestFullName)} (${escHtml(invoiceNumber)})</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
         body { background: #f8fafc; color: #1e293b; padding: 24px; font-size: 13px; line-height: 1.4; }
@@ -163,10 +291,13 @@ export const generateGuestInvoice = () => {
         td { padding: 12px; border-bottom: 1px solid #f1f5f9; font-size: 12px; }
         .text-right { text-align: right; }
         .text-center { text-align: center; }
+        .font-mono { font-variant-numeric: tabular-nums; }
+        .font-bold { font-weight: 700; }
+        .font-black { font-weight: 900; }
         .item-name { font-weight: 800; color: #0f172a; }
         .item-desc { font-size: 11px; color: #64748b; margin-top: 2px; }
         .totals-wrap { display: flex; justify-content: flex-end; margin-bottom: 24px; }
-        .totals-table { width: 280px; }
+        .totals-table { width: 300px; }
         .totals-table tr td { padding: 6px 0; border: none; font-size: 12px; }
         .grand-total { font-size: 16px; font-weight: 900; color: #0f172a; border-top: 2px solid #e2e8f0 !important; padding-top: 8px !important; }
         .payments-section { border-top: 1px dashed #cbd5e1; padding-top: 16px; margin-bottom: 24px; }
@@ -191,20 +322,20 @@ export const generateGuestInvoice = () => {
     <div class="invoice-card">
         <div class="header">
             <div class="logo-wrap">
-                <img src="${activeLogoUrl}" alt="${propertyName}" class="logo" onerror="this.src='${DEFAULT_WW_ICON}'">
+                <img src="${escHtml(activeLogoUrl)}" alt="${escHtml(propertyName)}" class="logo" onerror="this.src='${DEFAULT_WW_ICON}'">
                 <div>
-                    <h1 class="prop-name">${propertyName}</h1>
-                    ${propertySubtitle ? `<p class="prop-sub">${propertySubtitle}</p>` : ''}
-                    ${propertyAddress ? `<p class="prop-addr">${propertyAddress}</p>` : ''}
-                    ${propertyContact ? `<p class="prop-addr">${propertyContact}</p>` : ''}
+                    <h1 class="prop-name">${escHtml(propertyName)}</h1>
+                    ${propertySubtitle ? `<p class="prop-sub">${escHtml(propertySubtitle)}</p>` : ''}
+                    ${propertyAddress ? `<p class="prop-addr">${escHtml(propertyAddress)}</p>` : ''}
+                    ${propertyContact ? `<p class="prop-addr">${escHtml(propertyContact)}</p>` : ''}
                 </div>
             </div>
             <div class="inv-title-wrap">
                 <h2 class="inv-title">INVOICE</h2>
-                <p style="font-size: 11px; font-weight: 800; color: #475569; margin-top: 4px;"># ${invoiceNumber}</p>
-                <p style="font-size: 11px; color: #94a3b8;">Issued: ${issueDate}</p>
+                <p style="font-size: 11px; font-weight: 800; color: #475569; margin-top: 4px;"># ${escHtml(invoiceNumber)}</p>
+                <p style="font-size: 11px; color: #94a3b8;">Issued: ${escHtml(issueDate)}</p>
                 <span class="inv-badge ${balanceDue <= 0 ? 'badge-paid' : 'badge-due'}">
-                    ${balanceDue <= 0 ? 'PAID IN FULL' : `BALANCE DUE: ${currencySym}${balanceDue.toLocaleString()}`}
+                    ${balanceDue <= 0 ? 'PAID IN FULL' : `BALANCE DUE: ${fmt(balanceDue)}`}
                 </span>
             </div>
         </div>
@@ -212,17 +343,17 @@ export const generateGuestInvoice = () => {
         <div class="meta-grid">
             <div class="meta-block">
                 <h4>Billed To (Guest)</h4>
-                <p>${booking.firstName || ''} ${booking.lastName || ''}</p>
-                ${booking.country ? `<span>Country: ${booking.country}</span>` : ''}
-                ${booking.email ? `<span>Email: ${booking.email}</span>` : ''}
-                ${booking.phone ? `<span>Phone: ${booking.phone}</span>` : ''}
+                <p>${escHtml(guestFullName)}</p>
+                ${booking.country ? `<span>Country: ${escHtml(booking.country)}</span>` : ''}
+                ${booking.email ? `<span>Email: ${escHtml(booking.email)}</span>` : ''}
+                ${booking.phone ? `<span>Phone: ${escHtml(booking.phone)}</span>` : ''}
             </div>
             <div class="meta-block">
                 <h4>Stay & Booking Details</h4>
-                <p>Dates: ${booking.checkIn} &rarr; ${booking.checkOut} (${nights} Night${nights > 1 ? 's' : ''})</p>
-                <span>Unit(s): ${roomListStr}</span>
-                <span>Category: ${cleanCategory}</span>
-                <span>Ref: ${booking.bookId || booking.id || 'Direct'} (${(booking.source || 'Direct').toUpperCase()})</span>
+                <p>Dates: ${escHtml(booking.checkIn)} &rarr; ${escHtml(booking.checkOut)} (${nights} Night${nights > 1 ? 's' : ''})</p>
+                <span>Unit(s): ${escHtml(roomListStr)}</span>
+                <span>Category: ${escHtml(cleanCategory)}</span>
+                <span>Ref: ${escHtml(booking.bookId || booking.id || 'Direct')} (${escHtml((booking.source || 'Direct').toUpperCase())})</span>
             </div>
         </div>
 
@@ -239,21 +370,21 @@ export const generateGuestInvoice = () => {
                 <tr>
                     <td>
                         <div class="item-name">Accommodation Charges</div>
-                        <div class="item-desc">${cleanCategory} • ${roomListStr} (${nights} night${nights > 1 ? 's' : ''})</div>
+                        <div class="item-desc">${escHtml(cleanCategory)} • ${escHtml(roomListStr)} (${nights} night${nights > 1 ? 's' : ''})</div>
                     </td>
                     <td class="text-center font-bold">${nights}</td>
-                    <td class="text-right font-mono">${currencySym}${(accommodationTotal / nights).toFixed(2)}</td>
-                    <td class="text-right font-black font-mono">${currencySym}${accommodationTotal.toFixed(2)}</td>
+                    <td class="text-right font-mono">${fmt(accommodationTotal / nights)}</td>
+                    <td class="text-right font-black font-mono">${fmt(accommodationTotal)}</td>
                 </tr>
                 ${extraCharges.map(c => `
                 <tr>
                     <td>
-                        <div class="item-name">${c.desc || 'Folio Service'}</div>
-                        <div class="item-desc">Date: ${c.date || issueDate}</div>
+                        <div class="item-name">${escHtml(c.desc)}</div>
+                        <div class="item-desc">Add-on / Service • Date: ${escHtml(c.date || issueDate)}</div>
                     </td>
-                    <td class="text-center font-bold">1</td>
-                    <td class="text-right font-mono">${currencySym}${Number(c.amt || c.amount || 0).toFixed(2)}</td>
-                    <td class="text-right font-black font-mono">${currencySym}${Number(c.amt || c.amount || 0).toFixed(2)}</td>
+                    <td class="text-center font-bold">${c.qty}</td>
+                    <td class="text-right font-mono">${fmt(c.unitPrice)}</td>
+                    <td class="text-right font-black font-mono">${fmt(c.amt)}</td>
                 </tr>
                 `).join('')}
             </tbody>
@@ -261,21 +392,32 @@ export const generateGuestInvoice = () => {
 
         <div class="totals-wrap">
             <table class="totals-table">
+                ${totalExtra > 0 ? `
+                <tr>
+                    <td style="color: #64748b;">Accommodation:</td>
+                    <td class="text-right font-mono font-bold">${fmt(accommodationTotal)}</td>
+                </tr>
+                <tr>
+                    <td style="color: #64748b;">Add-ons / Services:</td>
+                    <td class="text-right font-mono font-bold">${fmt(totalExtra)}</td>
+                </tr>
+                ` : `
                 <tr>
                     <td style="color: #64748b;">Subtotal:</td>
-                    <td class="text-right font-mono font-bold">${currencySym}${grandTotal.toFixed(2)}</td>
+                    <td class="text-right font-mono font-bold">${fmt(grandTotal)}</td>
                 </tr>
+                `}
                 <tr class="grand-total">
                     <td>Total Amount:</td>
-                    <td class="text-right font-mono">${currencySym}${grandTotal.toFixed(2)}</td>
+                    <td class="text-right font-mono">${fmt(grandTotal)}</td>
                 </tr>
                 <tr>
                     <td style="color: #15803d; font-weight: 700;">Total Payments:</td>
-                    <td class="text-right font-mono font-bold" style="color: #15803d;">-${currencySym}${totalPaid.toFixed(2)}</td>
+                    <td class="text-right font-mono font-bold" style="color: #15803d;">-${fmt(totalPaid)}</td>
                 </tr>
                 <tr style="border-top: 1px solid #e2e8f0; font-weight: 900;">
                     <td style="color: ${balanceDue > 0 ? '#b91c1c' : '#0f172a'};">Outstanding Due:</td>
-                    <td class="text-right font-mono" style="color: ${balanceDue > 0 ? '#b91c1c' : '#0f172a'};">${currencySym}${balanceDue.toFixed(2)}</td>
+                    <td class="text-right font-mono" style="color: ${balanceDue > 0 ? '#b91c1c' : '#0f172a'};">${fmt(balanceDue)}</td>
                 </tr>
             </table>
         </div>
@@ -295,10 +437,10 @@ export const generateGuestInvoice = () => {
                 <tbody>
                     ${cleanPayments.map(p => `
                     <tr>
-                        <td class="font-mono">${p.date || issueDate}</td>
-                        <td style="font-weight: 700;">${p.method}</td>
+                        <td class="font-mono">${escHtml(p.date || issueDate)}</td>
+                        <td style="font-weight: 700;">${escHtml(p.method)}</td>
                         <td><span style="color: #15803d; font-weight: 800; font-size: 10px; background: #dcfce7; padding: 2px 6px; border-radius: 4px;">SUCCESS</span></td>
-                        <td class="text-right font-mono font-black" style="color: #15803d;">${currencySym}${Number(p.amt || 0).toFixed(2)}</td>
+                        <td class="text-right font-mono font-black" style="color: #15803d;">${fmt(p.amt || 0)}</td>
                     </tr>
                     `).join('')}
                 </tbody>
@@ -307,8 +449,8 @@ export const generateGuestInvoice = () => {
         ` : ''}
 
         <div class="footer">
-            <p style="font-weight: 700; color: #475569; margin-bottom: 4px;">Thank you for staying at ${propertyName}!</p>
-            ${propertyContact ? `<p>${propertyContact}</p>` : ''}
+            <p style="font-weight: 700; color: #475569; margin-bottom: 4px;">Thank you for staying at ${escHtml(propertyName)}!</p>
+            ${propertyContact ? `<p>${escHtml(propertyContact)}</p>` : ''}
         </div>
     </div>
 
@@ -326,7 +468,11 @@ export const generateGuestInvoice = () => {
         printWin.document.write(printHtml);
         printWin.document.close();
     } else {
-        if (window.showAlert) window.showAlert("Pop-up blocked. Please allow pop-ups for this website to print/export invoices.");
+        if (window.customAlert) {
+            window.customAlert("Pop-up Blocked", "Please allow pop-ups for this website to print/export invoices.");
+        } else if (window.showAlert) {
+            window.showAlert("Pop-up blocked. Please allow pop-ups for this website to print/export invoices.");
+        }
     }
 };
 

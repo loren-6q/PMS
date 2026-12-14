@@ -5,7 +5,7 @@
 
 import { mNames } from './pms-calendar-tape.js';
 import { SVGS, renderReservationBar } from './pms-calendar-bars.js';
-import { STATUS_CYCLE, isOccupyingBooking } from '../core/occupancy.js';
+import { STATUS_CYCLE, isOccupyingBooking, isCalendarRowBooking } from '../core/occupancy.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
 import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName, matchesRoom as canonicalMatchesRoom } from '../core/properties.js';
 
@@ -352,7 +352,7 @@ export const render = () => {
             const { isDorm, baseRoom } = classifyRoomForCalendar(r);
 
             const isAssignedToThisRoom = s => {
-                if (['unconfirmed', 'charged', 'to-charge', 'tocharge', 'no-show', 'noshow', 'vol', 'cancelled'].includes(s.status)) return false;
+                if (!isCalendarRowBooking(s.status, true)) return false;
                 const rList = getRooms(s).filter(Boolean);
                 return rList.some(rm => matchesRoom(rm, r.id)) && parseYMD(s.checkIn) <= veUTC && parseYMD(s.checkOut) >= vsUTC;
             };

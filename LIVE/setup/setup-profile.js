@@ -5,6 +5,9 @@
 
 import { customAlert } from '../core/ui-dialogs.js';
 import { CANONICAL_OTA_LIST, getChannelByCode, getOtaPaymentPair, resolveChannelCode } from '../core/channels.js';
+import { functions } from '../core/config.js';
+import { getActivePropertyId } from '../core/properties.js';
+import { httpsCallable } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js';
 
 const DEFAULT_SETUP_ICON = '../gfx/WWicon.png';
 
@@ -566,6 +569,473 @@ export function deleteAddonRow(idx) {
     renderAddonsTable(window.addonsList);
 }
 
+// --------------------------------------------------------------------------
+// 4. GUEST EMAIL TEMPLATES & GMAIL SMTP CONFIGURATION (SETUP STEP 1)
+// --------------------------------------------------------------------------
+
+const EMAIL_TEMPLATE_VARIABLES = [
+    'firstName', 'lastName', 'propertyName', 'bookId', 'source',
+    'checkIn', 'checkOut', 'nights', 'pax', 'room',
+    'totalPrice', 'paid', 'balanceDue', 'policy',
+    'checkInTime', 'checkOutTime', 'phone', 'senderEmail', 'guaranteeLink'
+];
+
+let activeEmailTemplateIdx = 0;
+let lastFocusedTplFieldId = 'tpl-edit-body';
+
+const escSetupHtml = str => String(str === null || str === undefined ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+export function updateEmailFromPreview() {
+    const previewEl = document.getElementById('smtp-from-preview');
+    if (!previewEl) return;
+    const override = document.getElementById('prop-confirmation-email')?.value.trim().toLowerCase() || '';
+    if (override && override.includes('@')) {
+        previewEl.textContent = override;
+        return;
+    }
+    const shortRaw = document.getElementById('prop-short')?.value.trim() || window.currentPropertyId || 'prop';
+    const shortTag = shortRaw.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const smtpLogin = document.getElementById('prop-smtp-user')?.value.trim().toLowerCase() || '';
+    const propContact = document.getElementById('prop-email')?.value.trim().toLowerCase() || '';
+    const emailSrc = smtpLogin.includes('@') ? smtpLogin : propContact;
+    const domain = emailSrc.includes('@') ? emailSrc.split('@')[1] : '';
+    const localPrefix = domain && domain.endsWith('gmail.com') && smtpLogin.includes('@')
+        ? smtpLogin.split('@')[0].split('+')[0]
+        : 'info';
+    if (domain && shortTag) {
+        previewEl.textContent = `${localPrefix}+${shortTag}@${domain}`;
+    } else if (emailSrc) {
+        previewEl.textContent = emailSrc;
+    } else {
+        previewEl.textContent = 'Enter Gmail login above';
+    }
+}
+
+export function updateSmtpSavedBadge(isSaved, smtpUserEmail = '') {
+    const badge = document.getElementById('smtp-saved-badge');
+    if (!badge) return;
+    if (isSaved && smtpUserEmail) {
+        badge.textContent = `Gmail Saved: ${smtpUserEmail}`;
+        badge.className = 'px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase border bg-emerald-100 text-emerald-800 border-emerald-300';
+    } else {
+        badge.textContent = 'Gmail: Not Set';
+        badge.className = 'px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase border bg-slate-100 text-slate-600 border-slate-300';
+    }
+}
+
+export async function saveGmailConfigFromInputs(requireExplicitInput = false) {
+    const propId = getActivePropertyId();
+    const smtpUser = document.getElementById('prop-smtp-user')?.value.trim().toLowerCase() || '';
+    const smtpAppPass = document.getElementById('prop-smtp-pass')?.value.trim() || '';
+    const confirmationEmail = document.getElementById('prop-confirmation-email')?.value.trim().toLowerCase() || '';
+
+    if (!smtpUser && !smtpAppPass) {
+        if (requireExplicitInput) {
+            throw new Error('Enter your Gmail / Workspace address and 16-character App Password first.');
+        }
+        return null;
+    }
+
+    const saveFn = httpsCallable(functions, 'savePropertyEmailConfig');
+    const res = await saveFn({
+        propertyId: propId,
+        smtpUser,
+        smtpAppPass,
+        confirmationEmail
+    });
+    if (res.data?.ok) {
+        const passEl = document.getElementById('prop-smtp-pass');
+        if (passEl) passEl.value = '';
+        updateSmtpSavedBadge(true, res.data.smtpUserDisplay || smtpUser);
+        updateEmailFromPreview();
+    }
+    return res.data;
+}
+
+export async function saveAndTestPropertyEmail() {
+    const btn = document.getElementById('btn-test-smtp-email');
+    const resBox = document.getElementById('smtp-test-result');
+    const propId = getActivePropertyId();
+    const smtpUser = document.getElementById('prop-smtp-user')?.value.trim().toLowerCase() || '';
+    const smtpAppPass = document.getElementById('prop-smtp-pass')?.value.trim() || '';
+    const confirmationEmail = document.getElementById('prop-confirmation-email')?.value.trim().toLowerCase() || '';
+    const testToEmail = document.getElementById('prop-smtp-test-to')?.value.trim().toLowerCase() || smtpUser;
+
+    if (resBox) resBox.classList.add('hidden');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>Testing...</span>';
+    }
+
+    try {
+        await saveGmailConfigFromInputs(true);
+        const testFn = httpsCallable(functions, 'testPropertyEmailConfig');
+        const res = await testFn({
+            propertyId: propId,
+            testToEmail,
+            smtpUserOverride: smtpUser,
+            smtpAppPassOverride: smtpAppPass,
+            confirmationEmailOverride: confirmationEmail
+        });
+        const d = res.data || {};
+        if (resBox) {
+            resBox.textContent = `Sent test email to ${d.sentTo} (From: ${d.sentFrom})`;
+            resBox.className = 'text-[10.5px] font-bold px-2.5 py-1 rounded border bg-emerald-50 text-emerald-800 border-emerald-300';
+            resBox.classList.remove('hidden');
+        }
+    } catch (err) {
+        if (resBox) {
+            resBox.textContent = err?.message || 'Could not send test email.';
+            resBox.className = 'text-[10.5px] font-bold px-2.5 py-1 rounded border bg-rose-50 text-rose-700 border-rose-300';
+            resBox.classList.remove('hidden');
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i data-lucide="send" size="11"></i> Save Gmail &amp; Send Test';
+            if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+        }
+    }
+}
+
+export async function clearSavedSmtpCredentials() {
+    const propId = getActivePropertyId();
+    if (!propId) return;
+    customAlert(
+        'Clear Saved Gmail Credentials',
+        'Remove the saved Gmail email and App Password for this property?',
+        true,
+        async () => {
+            try {
+                const saveFn = httpsCallable(functions, 'savePropertyEmailConfig');
+                await saveFn({ propertyId: propId, action: 'clear' });
+                const userEl = document.getElementById('prop-smtp-user');
+                const passEl = document.getElementById('prop-smtp-pass');
+                if (userEl) userEl.value = '';
+                if (passEl) passEl.value = '';
+                updateSmtpSavedBadge(false, '');
+                updateEmailFromPreview();
+                const resBox = document.getElementById('smtp-test-result');
+                if (resBox) resBox.classList.add('hidden');
+            } catch (err) {
+                customAlert('Error', err?.message || 'Could not clear Gmail credentials.');
+            }
+        }
+    );
+}
+
+export function syncAutoTemplateDropdowns() {
+    const list = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const curStd = document.getElementById('prop-auto-tpl-std')?.dataset.savedVal ?? document.getElementById('prop-auto-tpl-std')?.value ?? window.currentPropertyConfig?.autoEmailTemplateId ?? '';
+    const curEvt = document.getElementById('prop-auto-tpl-evt')?.dataset.savedVal ?? document.getElementById('prop-auto-tpl-evt')?.value ?? window.currentPropertyConfig?.autoEmailEventTemplateId ?? '';
+    const curOta = document.getElementById('prop-auto-tpl-ota')?.dataset.savedVal ?? document.getElementById('prop-auto-tpl-ota')?.value ?? window.currentPropertyConfig?.autoEmailOtaTemplateId ?? '__SKIP__';
+
+    const fillSelect = (id, extraOptions, currentVal) => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        sel.innerHTML = '';
+        extraOptions.forEach(opt => {
+            const o = document.createElement('option');
+            o.value = opt.value;
+            o.textContent = opt.label;
+            sel.appendChild(o);
+        });
+        list.forEach(t => {
+            const o = document.createElement('option');
+            o.value = t.id;
+            o.textContent = t.name || t.id;
+            sel.appendChild(o);
+        });
+        sel.value = Array.from(sel.options).some(o => o.value === currentVal) ? currentVal : (extraOptions[0]?.value || '');
+        delete sel.dataset.savedVal;
+    };
+
+    fillSelect('prop-auto-tpl-std', [{ value: '', label: 'Built-in Standard Confirmation' }], curStd);
+    fillSelect('prop-auto-tpl-evt', [{ value: '', label: 'Same as Standard Dates' }], curEvt);
+    fillSelect('prop-auto-tpl-ota', [
+        { value: '__SKIP__', label: 'Do NOT auto-send to OTA proxies' },
+        { value: '', label: 'Auto-convert Standard template (Plain Text)' }
+    ], curOta);
+}
+
+export function selectEmailTemplate(idx) {
+    const list = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    if (list.length === 0) {
+        activeEmailTemplateIdx = 0;
+    } else {
+        activeEmailTemplateIdx = Math.max(0, Math.min(list.length - 1, idx));
+    }
+    renderEmailTemplatesSection();
+}
+
+export function insertTemplateVariable(varName) {
+    const target = document.getElementById(lastFocusedTplFieldId) || document.getElementById('tpl-edit-body');
+    const list = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const tpl = list[activeEmailTemplateIdx];
+    if (!target || !tpl) return;
+
+    const token = `{{${varName}}}`;
+    const start = target.selectionStart ?? target.value.length;
+    const end = target.selectionEnd ?? target.value.length;
+    target.value = target.value.slice(0, start) + token + target.value.slice(end);
+    const nextPos = start + token.length;
+    target.focus();
+    try { target.setSelectionRange(nextPos, nextPos); } catch (_) {}
+
+    if (target.id === 'tpl-edit-subject') tpl.subject = target.value;
+    else if (target.id === 'tpl-edit-ota-body') tpl.otaPlainBody = target.value;
+    else tpl.body = target.value;
+}
+
+export function addEmailTemplate() {
+    window.emailTemplates = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const id = 'tpl_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    window.emailTemplates.push({
+        id,
+        name: `Custom Message ${window.emailTemplates.length + 1}`,
+        badgeTarget: 'auto',
+        subject: '{{propertyName}} - Booking #{{bookId}} ({{checkInShort}})',
+        body: 'Hi {{firstName}},\n\nThank you for booking with {{propertyName}}!\n\nCheck-in: {{checkIn}} (from {{checkInTime}})\nCheck-out: {{checkOut}} (before {{checkOutTime}})\nBalance due: {{balanceDue}}\n\nBest regards,\n{{propertyName}}',
+        otaPlainBody: '',
+        stripLinksForProxy: true,
+        includeSummaryBox: true,
+        includeGuaranteeLink: false
+    });
+    activeEmailTemplateIdx = window.emailTemplates.length - 1;
+    renderEmailTemplatesSection();
+}
+
+export function duplicateEmailTemplate(idx) {
+    const list = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const src = list[idx];
+    if (!src) return;
+    const id = 'tpl_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    list.push({
+        ...src,
+        id,
+        name: `${src.name || 'Template'} (Copy)`
+    });
+    activeEmailTemplateIdx = list.length - 1;
+    renderEmailTemplatesSection();
+}
+
+export function deleteEmailTemplate(idx) {
+    const list = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    if (!list[idx]) return;
+    list.splice(idx, 1);
+    activeEmailTemplateIdx = Math.max(0, Math.min(idx, list.length - 1));
+    renderEmailTemplatesSection();
+}
+
+export function loadStarterEmailTemplates() {
+    const starters = [
+        {
+            id: 'tpl_std_confirm',
+            name: 'Confirmation (Standard Dates)',
+            badgeTarget: 'confirm_std',
+            subject: 'Booking Confirmation - {{propertyName}} (#{{bookId}})',
+            body: 'Hi {{firstName}},\n\nThank you for booking with {{propertyName}}! Your reservation is confirmed.\n\nRoom / Bed: {{room}} ({{nights}} night(s), {{pax}} guest(s))\nCheck-in: {{checkIn}} (from {{checkInTime}})\nCheck-out: {{checkOut}} (before {{checkOutTime}})\nBalance due on arrival: {{balanceDue}}\n\nReply directly to this email if you need arrival tips or have special requests.\n\nSee you soon,\n{{propertyName}}',
+            otaPlainBody: 'Hi {{firstName}}, thank you for booking with {{propertyName}}! Ref #{{bookId}} is confirmed for {{checkInShort}} to {{checkOutShort}} ({{room}}). Check-in is from {{checkInTime}} and balance due is {{balanceDue}}. Let us know your arrival time!',
+            stripLinksForProxy: true,
+            includeSummaryBox: true,
+            includeGuaranteeLink: false
+        },
+        {
+            id: 'tpl_evt_confirm',
+            name: 'Confirmation (Event / Peak Dates)',
+            badgeTarget: 'confirm_peak',
+            subject: 'Important Event Stay Confirmation - {{propertyName}} (#{{bookId}})',
+            body: 'Hi {{firstName}},\n\nYour peak event dates at {{propertyName}} are confirmed!\n\nBecause your stay overlaps peak event dates, please review our check-in time (from {{checkInTime}}), deposit/payment terms ({{policy}}), and remaining balance ({{balanceDue}}).\n\nIf you plan to arrive late, please reply to let our front desk know so we keep your bed/room ready.\n\nWarm regards,\n{{propertyName}}',
+            otaPlainBody: 'Hi {{firstName}}, your peak event stay at {{propertyName}} (#{{bookId}}) is confirmed for {{checkInShort}} to {{checkOutShort}}. Policy: {{policy}}. Balance: {{balanceDue}}. Please message us your expected arrival time.',
+            stripLinksForProxy: true,
+            includeSummaryBox: true,
+            includeGuaranteeLink: false
+        },
+        {
+            id: 'tpl_ota_proxy_plain',
+            name: 'Booking.com / OTA Alias (Plain Text Only)',
+            badgeTarget: 'auto',
+            subject: 'Reservation Confirmed - {{propertyName}} (#{{bookId}})',
+            body: 'Hi {{firstName}},\n\nThank you for reserving {{room}} at {{propertyName}} via {{source}}.\n\nCheck-in: {{checkInShort}} (from {{checkInTime}})\nCheck-out: {{checkOutShort}} (before {{checkOutTime}})\nTotal: {{totalPrice}} | Balance Due: {{balanceDue}}\n\nFeel free to message us your estimated arrival time.',
+            otaPlainBody: 'Hi {{firstName}},\n\nThank you for reserving {{room}} at {{propertyName}} via {{source}}.\n\nCheck-in: {{checkInShort}} (from {{checkInTime}})\nCheck-out: {{checkOutShort}} (before {{checkOutTime}})\nTotal: {{totalPrice}} | Balance Due: {{balanceDue}}\n\nFeel free to message us your estimated arrival time.',
+            stripLinksForProxy: true,
+            includeSummaryBox: false,
+            includeGuaranteeLink: false
+        },
+        {
+            id: 'tpl_wrong_dates',
+            name: 'Wrong Dates Check / Follow-up',
+            badgeTarget: 'special',
+            subject: 'Please Double-Check Your Dates - {{propertyName}} (#{{bookId}})',
+            body: 'Hi {{firstName}},\n\nWe noticed your reservation #{{bookId}} is currently booked for {{checkInShort}} to {{checkOutShort}} ({{nights}} night(s)).\n\nJust wanted to double-check that these exact dates match your travel plans! If you intended different dates or need an extra night before/after, please reply to this message as soon as possible.\n\nBest regards,\n{{propertyName}}',
+            otaPlainBody: 'Hi {{firstName}}, quick check on reservation #{{bookId}} at {{propertyName}}: you are currently booked for {{checkInShort}} to {{checkOutShort}} ({{nights}} nights). Please reply here if those dates need any adjustment.',
+            stripLinksForProxy: true,
+            includeSummaryBox: true,
+            includeGuaranteeLink: false
+        },
+        {
+            id: 'tpl_nonref_cancel',
+            name: 'Non-Refundable Cancellation Policy Notice',
+            badgeTarget: 'none',
+            subject: 'Cancellation Notice (#{{bookId}}) - {{propertyName}}',
+            body: 'Hi {{firstName}},\n\nWe received a cancellation update for reservation #{{bookId}} ({{checkInShort}} - {{checkOutShort}}).\n\nPlease note this reservation was booked under a {{policy}} rate ({{totalPrice}}). If you cancelled by mistake or want to discuss rebooking options, please reply to us directly.\n\nRegards,\n{{propertyName}}',
+            otaPlainBody: 'Hi {{firstName}}, we received a cancellation notice for #{{bookId}} ({{checkInShort}} - {{checkOutShort}}). As this booking was under a {{policy}} rate ({{totalPrice}}), please message us here if you cancelled by mistake or wish to discuss options.',
+            stripLinksForProxy: true,
+            includeSummaryBox: false,
+            includeGuaranteeLink: false
+        }
+    ];
+
+    window.emailTemplates = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const existingIds = new Set(window.emailTemplates.map(t => t.id));
+    let added = 0;
+    starters.forEach(s => {
+        if (!existingIds.has(s.id)) {
+            window.emailTemplates.push({ ...s });
+            added++;
+        }
+    });
+    if (added === 0 && window.emailTemplates.length > 0) {
+        customAlert('Already Loaded', 'All example templates are already in your template list.');
+        return;
+    }
+    renderEmailTemplatesSection();
+}
+
+export function renderEmailTemplatesSection() {
+    window.emailTemplates = Array.isArray(window.emailTemplates) ? window.emailTemplates : [];
+    const list = window.emailTemplates;
+    const listEl = document.getElementById('email-templates-list');
+    const editorEl = document.getElementById('email-template-editor');
+    if (!listEl || !editorEl) return;
+
+    syncAutoTemplateDropdowns();
+    updateEmailFromPreview();
+
+    if (list.length === 0) {
+        listEl.innerHTML = `<div class="p-4 text-center text-slate-400 text-[11px] font-semibold">No templates yet. Click <strong>Load Example Templates</strong> or <strong>+ New Template</strong>.</div>`;
+        editorEl.innerHTML = `
+            <div class="h-full flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-2">
+                <i data-lucide="file-text" size="28" class="text-slate-300"></i>
+                <div class="text-xs font-bold text-slate-600">Create reusable messages for your team</div>
+                <p class="text-[11px] max-w-sm">Build templates for Peak Events, Standard Dates, Booking.com plain-text aliases, Wrong Dates checks, or Non-Refundable cancellations.</p>
+                <button type="button" onclick="window.loadStarterEmailTemplates()" class="btn-setup-continue !text-[10.5px] !py-1.5 !px-3 mt-1">
+                    Load 5 Example Templates
+                </button>
+            </div>`;
+        if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+        return;
+    }
+
+    if (activeEmailTemplateIdx >= list.length) activeEmailTemplateIdx = 0;
+    listEl.innerHTML = list.map((tpl, idx) => {
+        const active = idx === activeEmailTemplateIdx;
+        return `
+            <button type="button" onclick="window.selectEmailTemplate(${idx})"
+                class="w-full text-left px-2.5 py-2 rounded-md border transition-colors cursor-pointer ${active ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50'}">
+                <div class="font-black text-[11px] truncate">${escSetupHtml(tpl.name || 'Untitled Template')}</div>
+                <div class="text-[9.5px] truncate mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}">${escSetupHtml(tpl.subject || '')}</div>
+            </button>`;
+    }).join('');
+
+    const tpl = list[activeEmailTemplateIdx];
+    const chipHtml = EMAIL_TEMPLATE_VARIABLES.map(v =>
+        `<button type="button" onclick="window.insertTemplateVariable('${v}')" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-800 border border-slate-300 font-mono text-[9.5px] font-bold cursor-pointer">+ {{${v}}}</button>`
+    ).join('');
+
+    editorEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+            <span class="text-[10.5px] font-black uppercase text-indigo-900">Editing Template</span>
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="window.duplicateEmailTemplate(${activeEmailTemplateIdx})" class="px-2 py-0.5 rounded border border-slate-300 text-slate-600 hover:bg-slate-100 text-[9.5px] font-black uppercase cursor-pointer">Duplicate</button>
+                <button type="button" onclick="window.deleteEmailTemplate(${activeEmailTemplateIdx})" class="px-2 py-0.5 rounded border border-rose-300 text-rose-600 hover:bg-rose-50 text-[9.5px] font-black uppercase cursor-pointer">Delete</button>
+            </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+                <label class="label-base">Template Name</label>
+                <input type="text" id="tpl-edit-name" value="${escSetupHtml(tpl.name)}" class="table-input font-bold">
+            </div>
+            <div>
+                <label class="label-base">PMS Calendar Badge Updated On Send</label>
+                <select id="tpl-edit-badge" class="table-input font-bold">
+                    <option value="auto" ${(tpl.badgeTarget || 'auto') === 'auto' ? 'selected' : ''}>Auto Confirm (Event vs Standard)</option>
+                    <option value="confirm_std" ${tpl.badgeTarget === 'confirm_std' ? 'selected' : ''}>Confirm: Standard (Not Event)</option>
+                    <option value="confirm_peak" ${tpl.badgeTarget === 'confirm_peak' ? 'selected' : ''}>Confirm: Event / Peak</option>
+                    <option value="prepost" ${tpl.badgeTarget === 'prepost' ? 'selected' : ''}>Pre / Post Sent</option>
+                    <option value="special" ${tpl.badgeTarget === 'special' ? 'selected' : ''}>Special Sent</option>
+                    <option value="none" ${tpl.badgeTarget === 'none' ? 'selected' : ''}>Do Not Change Badge</option>
+                </select>
+            </div>
+        </div>
+        <div>
+            <label class="label-base">Email Subject</label>
+            <input type="text" id="tpl-edit-subject" value="${escSetupHtml(tpl.subject)}" class="table-input font-bold">
+        </div>
+        <div>
+            <span class="label-base block mb-1">Click to Insert Booking Variables</span>
+            <div class="flex flex-wrap gap-1">${chipHtml}</div>
+        </div>
+        <div>
+            <label class="label-base">Main Email Message (HTML Card Format for Regular Emails)</label>
+            <textarea id="tpl-edit-body" rows="6" class="table-input font-medium text-[11px] leading-relaxed resize-y">${escSetupHtml(tpl.body)}</textarea>
+        </div>
+        <div class="flex flex-wrap gap-4 py-1">
+            <label class="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer select-none">
+                <input type="checkbox" id="tpl-edit-summary" ${tpl.includeSummaryBox !== false ? 'checked' : ''} class="rounded border-slate-300 text-indigo-600">
+                <span>Include Reservation Summary Box</span>
+            </label>
+            <label class="flex items-center gap-1.5 text-[10.5px] font-bold text-slate-700 cursor-pointer select-none">
+                <input type="checkbox" id="tpl-edit-card-link" ${tpl.includeGuaranteeLink ? 'checked' : ''} class="rounded border-slate-300 text-indigo-600">
+                <span>Include Stripe Card Guarantee Link (regular emails only)</span>
+            </label>
+        </div>
+        <div class="border border-amber-200 bg-amber-50/70 rounded-md p-2.5 space-y-2">
+            <label class="flex items-center gap-1.5 text-[10.5px] font-black text-amber-950 cursor-pointer select-none">
+                <input type="checkbox" id="tpl-edit-strip-links" ${tpl.stripLinksForProxy !== false ? 'checked' : ''} class="rounded border-amber-400 text-amber-600">
+                <span>Booking.com / OTA Alias Mode: Send Pure Plain Text &amp; Strip All HTML/Links</span>
+            </label>
+            <div>
+                <label class="label-base text-amber-900">Optional Separate Message for OTA Alias Emails (leave blank to auto-convert main message)</label>
+                <textarea id="tpl-edit-ota-body" rows="3" placeholder="Plain-text message with no links for @guest.booking.com / Agoda aliases..." class="table-input font-medium text-[11px] bg-white resize-y">${escSetupHtml(tpl.otaPlainBody || '')}</textarea>
+            </div>
+        </div>
+    `;
+
+    const bindTrack = (id, handler) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('focus', () => { lastFocusedTplFieldId = id; });
+        el.addEventListener('input', handler);
+        el.addEventListener('change', handler);
+    };
+
+    bindTrack('tpl-edit-name', e => {
+        tpl.name = e.target.value;
+        const activeBtnTitle = listEl.children[activeEmailTemplateIdx]?.querySelector('div:first-child');
+        if (activeBtnTitle) activeBtnTitle.textContent = tpl.name || 'Untitled Template';
+        syncAutoTemplateDropdowns();
+    });
+    bindTrack('tpl-edit-badge', e => { tpl.badgeTarget = e.target.value; });
+    bindTrack('tpl-edit-subject', e => {
+        tpl.subject = e.target.value;
+        const activeBtnSub = listEl.children[activeEmailTemplateIdx]?.querySelector('div:nth-child(2)');
+        if (activeBtnSub) activeBtnSub.textContent = tpl.subject || '';
+    });
+    bindTrack('tpl-edit-body', e => { tpl.body = e.target.value; });
+    bindTrack('tpl-edit-summary', e => { tpl.includeSummaryBox = e.target.checked; });
+    bindTrack('tpl-edit-card-link', e => { tpl.includeGuaranteeLink = e.target.checked; });
+    bindTrack('tpl-edit-strip-links', e => { tpl.stripLinksForProxy = e.target.checked; });
+    bindTrack('tpl-edit-ota-body', e => { tpl.otaPlainBody = e.target.value; });
+
+    if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
 if (typeof window !== 'undefined') {
     window.normalizePaymentMethods = normalizePaymentMethods;
     window.sortPaymentMethods = sortPaymentMethods;
@@ -587,4 +1057,17 @@ if (typeof window !== 'undefined') {
     window.moveAddonRow = moveAddonRow;
     window.addBlankAddonRow = addBlankAddonRow;
     window.deleteAddonRow = deleteAddonRow;
+    window.updateEmailFromPreview = updateEmailFromPreview;
+    window.updateSmtpSavedBadge = updateSmtpSavedBadge;
+    window.saveGmailConfigFromInputs = saveGmailConfigFromInputs;
+    window.saveAndTestPropertyEmail = saveAndTestPropertyEmail;
+    window.clearSavedSmtpCredentials = clearSavedSmtpCredentials;
+    window.syncAutoTemplateDropdowns = syncAutoTemplateDropdowns;
+    window.selectEmailTemplate = selectEmailTemplate;
+    window.insertTemplateVariable = insertTemplateVariable;
+    window.addEmailTemplate = addEmailTemplate;
+    window.duplicateEmailTemplate = duplicateEmailTemplate;
+    window.deleteEmailTemplate = deleteEmailTemplate;
+    window.loadStarterEmailTemplates = loadStarterEmailTemplates;
+    window.renderEmailTemplatesSection = renderEmailTemplatesSection;
 }

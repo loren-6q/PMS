@@ -3,17 +3,25 @@
 // Wild & Wandering Channel Manager
 // ==========================================================================
 
+import { db, appId } from '../core/config.js';
+import { doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { parseYMD, getLocalYMD, mNames } from '../core/dates.js';
 import { roundCurrency } from '../core/money.js';
 import { isOccupyingBooking, getRestrictionBadgeHtml } from '../core/occupancy.js';
-import { CHANNELS, resolveChannelCode, isEventRatePlan } from '../core/channels.js';
-import { getClassifiedRooms, getRoomDisplayName } from '../core/properties.js';
+import { CHANNELS, CANONICAL_OTA_LIST, getChannelByCode, resolveChannelCode, isEventRatePlan } from '../core/channels.js';
+import { getClassifiedRooms, getRoomDisplayName, serializeChannexList } from '../core/properties.js';
+import { customAlert } from '../core/ui-dialogs.js';
 import { rippleDay, applyMath, computeDynamicPlanRate, getNearestEvent } from './cm-ripple.js';
+import { ChannexClient } from '../channex.js';
 
-const SOURCE_RATE_KEYS = ['def', 'direct', 'ota', 'ghost'];
+const SOURCE_RATE_KEYS = ['def', 'direct', 'ota', 'los', 'ghost'];
 const TIER_RATE_KEYS = ['std', 'event'];
 const ALL_RATE_KEYS = [...SOURCE_RATE_KEYS, ...TIER_RATE_KEYS];
 const ALL_VIEW_KEYS = ['avail', 'price', 'minmax', 'restrictions'];
+
+function isEventsEnabled() {
+    return typeof window.isEventPricingEnabled === 'function' ? window.isEventPricingEnabled() : !!window.enableEventRates;
+}
 
 const _prefs = JSON.parse(localStorage.getItem('cm_ui_prefs_v2') || '{}');
 export let roomLevel = _prefs.roomLevel || 'all';
@@ -50,11 +58,40 @@ function saveGridPrefs() {
 }
 
 function classifyRatePlanSource(r, ghostRoomLookup = null) {
+    if (r?.isLos) return 'los';
     if (r?.isGhost || (ghostRoomLookup && ghostRoomLookup.has(r?.channexRoomId))) return 'ghost';
     const chanCode = resolveChannelCode(r?.channel || r?.ratePlanTitle);
     if (chanCode === 'DEF') return 'def';
     if (chanCode === 'WEB') return 'direct';
     return 'ota';
+}
+
+function getDerivedPlanMeta(dp) {
+    const attr = dp?.attributes || {};
+    const opt0 = Array.isArray(attr.options) ? attr.options[0] : null;
+    const rateRules = opt0?.derived_option?.rate || attr.derived_option?.rate || [];
+    let discPct = 0;
+    if (Array.isArray(rateRules) && rateRules.length > 0 && Array.isArray(rateRules[0])) {
+        discPct = Math.abs(parseFloat(rateRules[0][1]) || 0);
+    } else {
+        discPct = Math.abs(parseFloat(opt0?.derive_by?.rate?.value ?? attr.rate_modifiers?.[0]?.value ?? 0) || 0);
+    }
+
+    let minStay = 1;
+    const minCands = [attr.min_stay_through, attr.min_stay_arrival, opt0?.min_stay_through, opt0?.min_stay_arrival];
+    for (const raw of minCands) {
+        const val = Array.isArray(raw) ? raw.find(n => parseInt(n, 10) > 1) : raw;
+        const n = parseInt(val, 10);
+        if (Number.isFinite(n) && n > 1) { minStay = n; break; }
+    }
+    if (minStay <= 1) {
+        const tm = String(attr.title || '').match(/\((\d+)\+?\s*Nts?\)/i);
+        if (tm) minStay = parseInt(tm[1], 10) || 1;
+    }
+
+    const roomTypeId = attr.room_type_id || dp?.relationships?.room_type?.data?.id || '';
+    const parentId = attr.parent_rate_plan_id || dp?.relationships?.parent_rate_plan?.data?.id || '';
+    return { title: attr.title || dp?.id || 'Derived Plan', roomTypeId, parentId, discPct, minStay };
 }
 
 function isRefundableRatePlan(r) {
@@ -74,7 +111,27 @@ function formatCmRateDisplayTitle(rawTitle) {
         .trim();
 }
 
-function syncRateFilterDropdownUI() {
+export function syncRateFilterDropdownUI() {
+    const eventsOn = isEventsEnabled();
+    if (!eventsOn) {
+        if (rateFilters.delete('event')) saveGridPrefs();
+        if (!rateFilters.has('std')) rateFilters.add('std');
+        window.showEventRows = false;
+    }
+
+    const tierSec = document.getElementById('grid-rate-tier-section');
+    const evtRow = document.getElementById('grid-rate-event-row');
+    if (tierSec) tierSec.classList.toggle('hidden', !eventsOn);
+    if (evtRow) evtRow.classList.toggle('hidden', !eventsOn);
+
+    const losCountEl = document.getElementById('grid-rate-los-count');
+    if (losCountEl) {
+        const derivedCount = Array.isArray(window.channexDerivedPlans) ? window.channexDerivedPlans.length : 0;
+        const standaloneLosCount = (window.channexRateMap || []).filter(r => r && r.isLos).length;
+        const totalLos = derivedCount + standaloneLosCount;
+        losCountEl.innerText = totalLos > 0 ? `(${totalLos})` : '';
+    }
+
     const dropdown = document.getElementById('grid-rates-dropdown');
     const labelEl = document.getElementById('grid-rates-label');
     if (dropdown) {
@@ -83,12 +140,12 @@ function syncRateFilterDropdownUI() {
         });
     }
     if (labelEl) {
-        const srcNames = { def: 'DEF', direct: 'DIR', ota: 'OTA', ghost: 'GHOST' };
+        const srcNames = { def: 'DEF', direct: 'DIR', ota: 'OTA', los: 'LOS', ghost: 'GHOST' };
         const activeSources = SOURCE_RATE_KEYS.filter(k => rateFilters.has(k));
         const hasStd = rateFilters.has('std');
-        const hasEvt = rateFilters.has('event');
+        const hasEvt = eventsOn && rateFilters.has('event');
 
-        if (activeSources.length === SOURCE_RATE_KEYS.length && hasStd && hasEvt) {
+        if (activeSources.length === SOURCE_RATE_KEYS.length && hasStd && (hasEvt || !eventsOn)) {
             labelEl.innerText = 'All Rates';
         } else {
             const parts = activeSources.map(k => srcNames[k] || k.toUpperCase());
@@ -145,30 +202,39 @@ export function toggleGridViewDropdown(e) {
 
 export function toggleGridRateFilter(key, checked) {
     if (!ALL_RATE_KEYS.includes(key)) return;
+    if (key === 'event' && !isEventsEnabled()) {
+        rateFilters.delete('event');
+        window.showEventRows = false;
+        syncRateFilterDropdownUI();
+        return;
+    }
     if (checked) {
         rateFilters.add(key);
     } else {
         const group = SOURCE_RATE_KEYS.includes(key) ? SOURCE_RATE_KEYS : TIER_RATE_KEYS;
-        const activeInGroup = group.filter(k => rateFilters.has(k));
+        const activeInGroup = group.filter(k => rateFilters.has(k) && (k !== 'event' || isEventsEnabled()));
         if (activeInGroup.length > 1) {
             rateFilters.delete(key);
         }
     }
-    window.showEventRows = rateFilters.has('event');
+    window.showEventRows = isEventsEnabled() && rateFilters.has('event');
     saveGridPrefs();
     syncRateFilterDropdownUI();
     renderRateMatrix();
 }
 
 export function setAllGridRateFilters(selectAll) {
+    const eventsOn = isEventsEnabled();
     rateFilters.clear();
     if (selectAll) {
-        ALL_RATE_KEYS.forEach(k => rateFilters.add(k));
+        ALL_RATE_KEYS.forEach(k => {
+            if (k !== 'event' || eventsOn) rateFilters.add(k);
+        });
     } else {
         rateFilters.add('def');
         rateFilters.add('std');
     }
-    window.showEventRows = rateFilters.has('event');
+    window.showEventRows = eventsOn && rateFilters.has('event');
     saveGridPrefs();
     syncRateFilterDropdownUI();
     renderRateMatrix();
@@ -214,12 +280,16 @@ if (typeof document !== 'undefined') {
 export function initGridUI() {
     window.roomLevel = roomLevel;
     const hasSavedRateFilters = Array.isArray(_prefs.rateFilters) && _prefs.rateFilters.length > 0;
-    const isEventsEnabled = typeof window.isEventPricingEnabled === 'function' ? window.isEventPricingEnabled() : !!window.enableEventRates;
-    if (!hasSavedRateFilters && isEventsEnabled && !rateFilters.has('event')) {
+    const eventsOn = isEventsEnabled();
+    if (!eventsOn) {
+        rateFilters.delete('event');
+        rateFilters.add('std');
+        saveGridPrefs();
+    } else if (!hasSavedRateFilters && !rateFilters.has('event')) {
         rateFilters.add('event');
         saveGridPrefs();
     }
-    window.showEventRows = rateFilters.has('event');
+    window.showEventRows = eventsOn && rateFilters.has('event');
     window.channelPreviewFilter = channelPreviewFilter;
 
     setRoomLevel(roomLevel, true);
@@ -833,12 +903,17 @@ export function renderRateMatrix() {
     if (tapeInput && !tapeInput.value) tapeInput.value = getLocalYMD(new Date());
     const startStr = tapeInput?.value || getLocalYMD(new Date());
 
-    // Sync if external caller (e.g. Event Curve Tuner) enabled window.showEventRows
-    if (window.showEventRows === true && !rateFilters.has('event')) {
+    const isEvents = isEventsEnabled();
+    if (!isEvents && rateFilters.has('event')) {
+        rateFilters.delete('event');
+        rateFilters.add('std');
+        window.showEventRows = false;
+        saveGridPrefs();
+    } else if (isEvents && window.showEventRows === true && !rateFilters.has('event')) {
         rateFilters.add('event');
         saveGridPrefs();
-        syncRateFilterDropdownUI();
     }
+    syncRateFilterDropdownUI();
 
     calculateLiveInventory();
 
@@ -849,7 +924,6 @@ export function renderRateMatrix() {
     body.innerHTML = '';
 
     const dObj = new Date(startStr + "T12:00:00Z");
-    const isEvents = typeof window.isEventPricingEnabled === 'function' ? window.isEventPricingEnabled() : false;
 
     const showAvail = viewFields.has('avail');
     const showPrice = viewFields.has('price');
@@ -963,16 +1037,32 @@ export function renderRateMatrix() {
             return activeBuckets.has(srcBucket);
         });
 
+        const roomChannexIds = new Set(
+            (window.channexMap || [])
+                .filter(m => m && m.channexId && String(m.pmsCategory || '').trim().toLowerCase() === roomLower)
+                .map(m => m.channexId)
+        );
+        (window.channexRooms || []).forEach(cr => {
+            const crTitle = String(cr?.attributes?.title || '').trim().toLowerCase();
+            if (cr?.id && crTitle && crTitle === roomLower) roomChannexIds.add(cr.id);
+        });
+        const mappedPlanIdSet = new Set(allMappedRates.map(r => r.ratePlanId));
+        const derivedPlansForRoom = (window.channexDerivedPlans || []).filter(dp => {
+            if (!dp || !dp.id) return false;
+            const meta = getDerivedPlanMeta(dp);
+            return roomChannexIds.has(meta.roomTypeId) || mappedPlanIdSet.has(meta.parentId);
+        });
+
         const hasHiddenPlans = allMappedRates.some(r => {
             const srcBucket = classifyRatePlanSource(r, ghostRoomLookup);
             const isEvt = isEventRatePlan(r);
             if (isEvt && !isEvents) return false;
             const matchesTier = isEvt ? rateFilters.has('event') : rateFilters.has('std');
             return !(rateFilters.has(srcBucket) && matchesTier);
-        }) || !rateFilters.has('direct') || (isEvents && (!rateFilters.has('def') || !rateFilters.has('event')));
+        }) || (derivedPlansForRoom.length > 0 && !rateFilters.has('los')) || !rateFilters.has('direct') || (isEvents && (!rateFilters.has('def') || !rateFilters.has('event')));
 
         const safeRoom = room.replace(/'/g, "\\'");
-        const sourceRank = { def: 0, direct: 1, ota: 2, ghost: 3 };
+        const sourceRank = { def: 0, direct: 1, ota: 2, los: 3, ghost: 4 };
         mappedRates.sort((a, b) => {
             const srcA = classifyRatePlanSource(a, ghostRoomLookup);
             const srcB = classifyRatePlanSource(b, ghostRoomLookup);
@@ -1265,6 +1355,9 @@ export function renderRateMatrix() {
                 const ghostBadgeHtml = isGhostRate
                     ? `<span class="px-1 py-0.2 rounded bg-violet-600 text-white text-[7px] font-black uppercase shrink-0">GHOST</span>`
                     : '';
+                const losBadgeHtml = rate.isLos
+                    ? `<span class="px-1 py-0.2 rounded bg-amber-500 text-slate-950 text-[7px] font-black uppercase shrink-0">${rate.losMinNights || 7}N -${rate.losDiscountPct || 0}%</span>`
+                    : '';
                 const evtBadgeHtml = isEvtMappedRate
                     ? `<span class="px-1 py-0.2 rounded bg-pink-600 text-white text-[7px] font-black uppercase shrink-0">EVT</span>`
                     : '';
@@ -1278,7 +1371,13 @@ export function renderRateMatrix() {
                 let defaultCellTintCls = '!bg-indigo-50/15';
                 let cellBorderCls = 'border-indigo-100';
 
-                if (isGhostRate) {
+                if (rate.isLos) {
+                    rowBorderCls = 'border-b border-amber-200';
+                    frozenBgCls = '!bg-amber-50/90 border-l-[3px] border-l-amber-500';
+                    labelTextCls = 'text-amber-950';
+                    defaultCellTintCls = '!bg-amber-50/30';
+                    cellBorderCls = 'border-amber-200';
+                } else if (isGhostRate) {
                     rowBorderCls = 'border-b border-violet-200 border-dashed';
                     frozenBgCls = '!bg-violet-50 border-l-[3px] border-l-violet-500';
                     labelTextCls = 'text-violet-950';
@@ -1310,15 +1409,19 @@ export function renderRateMatrix() {
                     cellBorderCls = 'border-emerald-200';
                 }
 
-                const rowTitleAttr = (isGhostRate ? `[GHOST: ${ghostTitle}] ${rate.ratePlanTitle || ''}` : (rate.ratePlanTitle || '')).replace(/"/g, '&quot;');
+                const losEditClickAttr = rate.isLos ? `onclick="window.openLosPlanEditorModal('${rate.ratePlanId}', 'standalone')"` : '';
+                const losEditCursorCls = rate.isLos ? 'cursor-pointer hover:brightness-95' : '';
+                const rowTitleAttr = (rate.isLos
+                    ? `[Click to adjust LOS % / Min Nights] ${rate.ratePlanTitle || ''}`
+                    : (isGhostRate ? `[GHOST: ${ghostTitle}] ${rate.ratePlanTitle || ''}` : (rate.ratePlanTitle || ''))).replace(/"/g, '&quot;');
                 const frozenInnerHtml = isSingleBandRow
-                    ? `<div class="w-[140px] h-[22px] flex items-center gap-1 px-1.5 text-left overflow-hidden" title="${rowTitleAttr}">
-                            <div class="flex items-center gap-0.5 shrink-0">${badgeHtml}${ghostBadgeHtml}${evtBadgeHtml}${policyBadgeHtml}</div>
+                    ? `<div ${losEditClickAttr} class="w-[140px] h-[22px] flex items-center gap-1 px-1.5 text-left overflow-hidden ${losEditCursorCls}" title="${rowTitleAttr}">
+                            <div class="flex items-center gap-0.5 shrink-0">${badgeHtml}${losBadgeHtml}${ghostBadgeHtml}${evtBadgeHtml}${policyBadgeHtml}</div>
                             <span class="text-[9px] font-black leading-none truncate min-w-0 ${labelTextCls}">${displayRateTitle}</span>
                        </div>`
-                    : `<div class="w-[140px] flex flex-col justify-center gap-0.5 px-1.5 py-1 text-left" title="${rowTitleAttr}">
-                            <div class="flex flex-wrap items-center gap-1">${badgeHtml}${ghostBadgeHtml}${evtBadgeHtml}${policyBadgeHtml}</div>
-                            <div class="text-[9px] font-black leading-[1.15] whitespace-normal break-words ${labelTextCls}">${displayRateTitle}</div>
+                    : `<div ${losEditClickAttr} class="w-[140px] flex flex-col justify-center gap-0.5 px-1.5 py-1 text-left ${losEditCursorCls}" title="${rowTitleAttr}">
+                            <div class="flex flex-wrap items-center gap-1">${badgeHtml}${losBadgeHtml}${ghostBadgeHtml}${evtBadgeHtml}${policyBadgeHtml}</div>
+                            <div class="text-[9px] font-black leading-[1.15] whitespace-normal break-words ${labelTextCls}">${displayRateTitle}${rate.isLos ? ' <span class="text-amber-700 font-black">✎</span>' : ''}</div>
                        </div>`;
 
                 let trOta = `<tr class="${rowBorderCls}">
@@ -1346,7 +1449,7 @@ export function renderRateMatrix() {
                     const hasEvtDayMin = isEvtMappedRate && (hasNonEmpty(dayObj.evtRestrictions?.min) || hasNonEmpty(dayObj.evtRestrictions?.min_arr));
                     const hasRoomMin = hasNonEmpty(rData.min) || hasNonEmpty(rData.min_arr);
 
-                    const otaMin = hasOtaMin
+                    let otaMin = hasOtaMin
                         ? (hasNonEmpty(rawOtaMin) ? rawOtaMin : `${rawOtaMinArr}▸`)
                         : (hasEvtRoomMin
                             ? (hasNonEmpty(rData.evt_min) ? rData.evt_min : `${rData.evt_min_arr}▸`)
@@ -1355,6 +1458,12 @@ export function renderRateMatrix() {
                                 : (hasRoomMin
                                     ? (hasNonEmpty(rData.min) ? rData.min : `${rData.min_arr}▸`)
                                     : (hasNonEmpty(gData.min) ? gData.min : (hasNonEmpty(gData.min_arr) ? `${gData.min_arr}▸` : "")))));
+
+                    if (rate.isLos && !hasOtaMin) {
+                        const losFloor = Math.max(2, parseInt(rate.losMinNights, 10) || 7);
+                        const inhNum = parseInt(String(otaMin || '0').replace(/[^\d]/g, ''), 10) || 0;
+                        if (inhNum < losFloor) otaMin = losFloor;
+                    }
 
                     const rawOtaMax = dayObj.otaOverrides?.[`${rate.ratePlanId}_max`];
                     const otaMax = hasNonEmpty(rawOtaMax)
@@ -1415,6 +1524,73 @@ export function renderRateMatrix() {
                 }
                 trOta += `</tr>`;
                 allRowsHtml += trOta;
+            });
+        }
+
+        // Channex-Derived LOS Plans (When 'LOS' filter is enabled)
+        if (derivedPlansForRoom.length > 0 && activeBuckets.has('los') && (activeBuckets.has('std') || !isEvents)) {
+            derivedPlansForRoom.forEach(dp => {
+                const meta = getDerivedPlanMeta(dp);
+                const parentPlanObj = (window.channexRatePlans || []).find(p => p.id === meta.parentId);
+                const parentMap = (window.channexRateMap || []).find(r => r.ratePlanId === meta.parentId);
+                const parentChan = resolveChannelCode(parentMap?.channel || parentPlanObj?.attributes?.title || 'DEF');
+                const expectedChan = resolveChannelCode(meta.title || 'DEF');
+                const isWrongDefParent = (parentChan === 'DEF' && expectedChan !== 'DEF');
+                if (activePreviewFilter !== 'ALL' && parentChan !== activePreviewFilter && expectedChan !== activePreviewFilter) return;
+
+                const badgeHtml = isWrongDefParent
+                    ? `<span class="bg-rose-600 text-white px-1 py-0.2 text-[7.5px] font-black rounded shrink-0" title="Linked to DEF instead of ${expectedChan}">DEF ⚠</span>`
+                    : getCanonicalChannelBadgeHtml(parentChan);
+                const parentTitle = parentPlanObj?.attributes?.title || parentMap?.ratePlanTitle || (parentChan === 'DEF' ? 'Default' : parentChan);
+                const clickEdit = `window.openLosPlanEditorModal('${dp.id}', 'derived')`;
+                const tipText = `Click to edit Parent Plan, Discount (-${meta.discPct}%), or Min Nights (${meta.minStay}N). Derived from: ${parentTitle}`.replace(/"/g, '&quot;');
+
+                const frozenDerInner = isSingleBandRow
+                    ? `<div onclick="${clickEdit}" class="w-[140px] h-[22px] flex items-center gap-1 px-1.5 text-left overflow-hidden cursor-pointer hover:brightness-95" title="${tipText}">
+                            <div class="flex items-center gap-0.5 shrink-0">${badgeHtml}<span class="px-1 py-0.2 rounded bg-amber-200 text-amber-950 text-[7px] font-black uppercase">-${meta.discPct}%</span></div>
+                            <span class="text-[9px] font-black leading-none truncate min-w-0 ${isWrongDefParent ? 'text-rose-800' : 'text-amber-950'}">${meta.title}</span>
+                       </div>`
+                    : `<div onclick="${clickEdit}" class="w-[140px] flex flex-col justify-center gap-0.5 px-1.5 py-1 text-left cursor-pointer hover:brightness-95" title="${tipText}">
+                            <div class="flex flex-wrap items-center gap-1">${badgeHtml}<span class="px-1 py-0.2 rounded bg-amber-200 text-amber-950 text-[7px] font-black uppercase">${meta.minStay}N -${meta.discPct}%</span></div>
+                            <div class="text-[9px] font-black leading-[1.15] whitespace-normal break-words ${isWrongDefParent ? 'text-rose-800' : 'text-amber-950'}">${meta.title} <span class="text-amber-700">✎</span></div>
+                            <div class="text-[8px] font-bold truncate ${isWrongDefParent ? 'text-rose-700' : 'text-slate-500'}">← ${formatCmRateDisplayTitle(parentTitle)}</div>
+                       </div>`;
+
+                let trDer = `<tr class="border-b ${isWrongDefParent ? 'border-rose-300' : 'border-amber-200'}">
+                    <td class="frozen-col !p-0 z-20 align-middle border-r-2 border-slate-400 ${isWrongDefParent ? '!bg-rose-50 border-l-[3px] border-l-rose-600' : '!bg-amber-50/75 border-l-[3px] border-l-amber-400'}">
+                        ${frozenDerInner}
+                    </td>`;
+
+                for (let i = 0; i < daysToRender; i++) {
+                    const cur = new Date(dObj);
+                    cur.setUTCDate(cur.getUTCDate() + i);
+                    const dateStr = getLocalYMD(cur);
+                    const dayObj = window.masterPricing?.timeline?.[dateStr] || {};
+                    const rData = dayObj[room] || {};
+                    const parentOverride = dayObj.otaOverrides?.[meta.parentId];
+                    const fallbackParentRateObj = parentMap || { channel: parentChan, policy: 'non-ref', product: 'std' };
+                    const parentVal = parentOverride !== undefined
+                        ? parseFloat(parentOverride)
+                        : (computeDynamicPlanRate ? computeDynamicPlanRate(dateStr, room, fallbackParentRateObj) : rData.std);
+                    const derivedVal = (parentVal !== "" && parentVal !== null && parentVal !== undefined && !isNaN(parseFloat(parentVal)))
+                        ? Math.round(parseFloat(parentVal) * (1 - (meta.discPct / 100)))
+                        : "";
+
+                    trDer += `<td onclick="${clickEdit}" class="p-0 border-r ${isWrongDefParent ? 'border-rose-200 !bg-rose-50/30' : 'border-amber-200 !bg-amber-50/25'} text-center cursor-pointer" style="width: 42px; min-width: 42px; max-width: 42px;" title="${tipText}">
+                        ${showTop ? `
+                        <div class="flex items-center justify-center w-full h-[15px] ${showPrice || showBottom ? 'border-b border-amber-200' : ''} bg-white/40 text-[8.5px] font-black text-amber-800">${meta.minStay}</div>` : ''}
+                        ${showPrice ? `
+                        <div class="${(!showTop && !showBottom) ? 'h-[22px]' : 'h-[18px]'} flex items-center justify-center text-[10px] font-bold ${isWrongDefParent ? 'text-rose-700' : 'text-amber-900'}">
+                            ${derivedVal !== "" ? derivedVal : '--'}
+                        </div>` : ''}
+                        ${showBottom ? `
+                        <div class="flex items-center justify-center px-0.5 text-[7px] leading-none ${(!showTop && !showPrice) ? 'h-[20px]' : 'h-[13px] border-t border-amber-200'} text-amber-700 font-bold">
+                            DRV
+                        </div>` : ''}
+                    </td>`;
+                }
+                trDer += `</tr>`;
+                allRowsHtml += trDer;
             });
         }
     });
@@ -1652,6 +1828,348 @@ if (typeof document !== 'undefined') {
     }, true);
 }
 
+export function closeLosPlanEditorModal() {
+    const modal = document.getElementById('los-editor-modal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+    }
+}
+
+function getLosEditorChannelChoices(selectedCode) {
+    const seen = new Set();
+    const list = [];
+    const add = (code, label) => {
+        if (!code || seen.has(code)) return;
+        seen.add(code);
+        list.push({ code, label });
+    };
+    add('DEF', 'DEF - Default (Base)');
+    add('WEB', 'WEB - Direct');
+    (window.pricingRules?.channelRules || []).forEach(r => {
+        const c = resolveChannelCode(r.code);
+        add(c, `${c} - ${getChannelByCode(c).name}`);
+    });
+    CANONICAL_OTA_LIST.forEach(ch => add(ch.code, `${ch.code} - ${ch.name}`));
+    return list.map(c => `<option value="${c.code}" ${c.code === selectedCode ? 'selected' : ''}>${c.label}</option>`).join('');
+}
+
+function getSameRoomParentPlans(roomTypeId, currentParentId) {
+    const sameRoom = (window.channexRatePlans || []).filter(p =>
+        (p.attributes?.room_type_id || p.relationships?.room_type?.data?.id) === roomTypeId
+    );
+    const list = sameRoom.length > 0 ? sameRoom : (window.channexRatePlans || []);
+    return list.map(p => {
+        const pm = (window.channexRateMap || []).find(r => r.ratePlanId === p.id);
+        const ch = resolveChannelCode(pm?.channel || p.attributes?.title || 'DEF');
+        return { id: p.id, title: p.attributes?.title || p.id, channel: ch, pm };
+    });
+}
+
+function resolveRoomCategoryForDerivedPlan(dp) {
+    const meta = getDerivedPlanMeta(dp);
+    const mapEntry = (window.channexMap || []).find(m => m.channexId === meta.roomTypeId);
+    if (mapEntry?.pmsCategory) return mapEntry.pmsCategory;
+    const rmEntry = (window.channexRateMap || []).find(r => r.ratePlanId === meta.parentId);
+    if (rmEntry?.pmsCategory) return rmEntry.pmsCategory;
+    const chxRoom = (window.channexRooms || []).find(r => r.id === meta.roomTypeId);
+    return chxRoom?.attributes?.title || '';
+}
+
+export function refreshLosEditorPreview() {
+    const planId = document.getElementById('los-ed-plan-id')?.value;
+    const kind = document.getElementById('los-ed-kind')?.value || 'derived';
+    const minNights = Math.max(1, parseInt(document.getElementById('los-ed-min')?.value, 10) || 7);
+    const discPct = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-ed-disc')?.value) || 0));
+    const previewDate = document.getElementById('tape-start')?.value || getLocalYMD(new Date());
+    const prevEl = document.getElementById('los-ed-preview');
+    if (!prevEl) return;
+
+    let roomCat = '';
+    let parentChan = 'DEF';
+    let parentTitle = 'Default';
+    let parentRateObj = null;
+    let planTitle = '';
+
+    if (kind === 'derived') {
+        const dp = (window.channexDerivedPlans || []).find(p => p.id === planId);
+        if (!dp) return;
+        const meta = getDerivedPlanMeta(dp);
+        planTitle = meta.title;
+        roomCat = resolveRoomCategoryForDerivedPlan(dp);
+        const selParentId = document.getElementById('los-ed-parent')?.value || meta.parentId;
+        const pMap = (window.channexRateMap || []).find(r => r.ratePlanId === selParentId);
+        const pPlan = (window.channexRatePlans || []).find(p => p.id === selParentId);
+        parentTitle = pPlan?.attributes?.title || pMap?.ratePlanTitle || 'Parent Plan';
+        parentChan = resolveChannelCode(pMap?.channel || parentTitle || 'DEF');
+        parentRateObj = pMap || { ratePlanId: selParentId, channel: parentChan, policy: 'non-ref', product: 'std' };
+    } else {
+        const rp = (window.channexRateMap || []).find(r => r.ratePlanId === planId);
+        if (!rp) return;
+        planTitle = rp.ratePlanTitle || planId;
+        roomCat = rp.pmsCategory;
+        parentChan = document.getElementById('los-ed-channel')?.value || rp.channel || 'DEF';
+        parentTitle = `${parentChan} Rate`;
+        parentRateObj = { ...rp, channel: parentChan, isLos: false };
+    }
+
+    const expectedChan = resolveChannelCode(planTitle);
+    const wrongDefWarn = (kind === 'derived' && parentChan === 'DEF' && expectedChan !== 'DEF')
+        ? `<div class="mb-1.5 px-2 py-1 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[10.5px] font-black">⚠ Warning: "${planTitle}" is linked to DEF! Switch Parent Plan to [${expectedChan}] so channel markup &amp; promo rules apply.</div>`
+        : '';
+
+    const dayObj = window.masterPricing?.timeline?.[previewDate] || {};
+    const parentVal = parentRateObj.ratePlanId && dayObj.otaOverrides?.[parentRateObj.ratePlanId] !== undefined
+        ? parseFloat(dayObj.otaOverrides[parentRateObj.ratePlanId])
+        : (computeDynamicPlanRate ? computeDynamicPlanRate(previewDate, roomCat, parentRateObj) : dayObj[roomCat]?.std);
+
+    if (parentVal === undefined || parentVal === null || parentVal === '' || isNaN(parseFloat(parentVal))) {
+        prevEl.innerHTML = `${wrongDefWarn}<div class="text-[10.5px] font-bold text-slate-600">Parent: <b>${parentTitle}</b> • Discount: <b>-${discPct}%</b> • Min Stay: <b>${minNights}N</b></div>`;
+        return;
+    }
+
+    const pNum = Math.round(parseFloat(parentVal));
+    const derivedRate = Math.round(pNum * (1 - discPct / 100));
+    prevEl.innerHTML = `
+        ${wrongDefWarn}
+        <div class="text-[10px] font-black uppercase text-indigo-900">Live Preview (${roomCat} • ${previewDate}):</div>
+        <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-800">
+            <span>Parent (${parentChan}): <b>${pNum}</b></span>
+            <span>&rarr;</span>
+            <span>-${discPct}%</span>
+            <span>&rarr;</span>
+            <span class="px-1.5 py-0.5 rounded bg-indigo-600 text-white font-black">${derivedRate}</span>
+            <span class="text-[10px] text-slate-500">(${minNights}+ Nts)</span>
+        </div>
+    `;
+}
+
+export function openLosPlanEditorModal(planId, kind = null) {
+    const modal = document.getElementById('los-editor-modal');
+    if (!modal) return;
+
+    const derivedDp = (window.channexDerivedPlans || []).find(p => p.id === planId);
+    const resolvedKind = kind || (derivedDp ? 'derived' : 'standalone');
+
+    document.getElementById('los-ed-plan-id').value = planId;
+    document.getElementById('los-ed-kind').value = resolvedKind;
+
+    const parentWrap = document.getElementById('los-ed-parent-wrap');
+    const chanWrap = document.getElementById('los-ed-channel-wrap');
+    const applyAllEl = document.getElementById('los-ed-apply-all-rooms');
+    if (applyAllEl) applyAllEl.checked = false;
+
+    if (resolvedKind === 'derived' && derivedDp) {
+        const meta = getDerivedPlanMeta(derivedDp);
+        const roomCat = resolveRoomCategoryForDerivedPlan(derivedDp);
+        const sameRoomParents = getSameRoomParentPlans(meta.roomTypeId, meta.parentId);
+
+        document.getElementById('los-ed-title').innerText = `Edit Derived Plan`;
+        document.getElementById('los-ed-subtitle').innerText = `${meta.title}${roomCat ? ` (${roomCat})` : ''}`;
+
+        if (parentWrap) parentWrap.classList.remove('hidden');
+        if (chanWrap) chanWrap.classList.add('hidden');
+
+        const parentSel = document.getElementById('los-ed-parent');
+        if (parentSel) {
+            const hasCur = sameRoomParents.some(p => p.id === meta.parentId);
+            const fallbackOpt = (!hasCur && meta.parentId)
+                ? `<option value="${meta.parentId}" selected>Current (...${meta.parentId.slice(-8)})</option>`
+                : '';
+            parentSel.innerHTML = fallbackOpt + sameRoomParents.map(p =>
+                `<option value="${p.id}" ${p.id === meta.parentId ? 'selected' : ''}>[${p.channel}] ${p.title}</option>`
+            ).join('');
+        }
+
+        document.getElementById('los-ed-min').value = Math.max(1, meta.minStay || 7);
+        document.getElementById('los-ed-disc').value = Math.max(0, Math.min(95, meta.discPct || 0));
+    } else {
+        const plan = (window.channexRateMap || []).find(r => r.ratePlanId === planId);
+        if (!plan) return;
+        const chanCode = resolveChannelCode(plan.channel || 'BDC');
+
+        document.getElementById('los-ed-title').innerText = `Edit LOS Rate Plan`;
+        document.getElementById('los-ed-subtitle').innerText = `${plan.ratePlanTitle || plan.ratePlanId} (${plan.pmsCategory})`;
+
+        if (parentWrap) parentWrap.classList.add('hidden');
+        if (chanWrap) chanWrap.classList.remove('hidden');
+
+        const chanSel = document.getElementById('los-ed-channel');
+        if (chanSel) chanSel.innerHTML = getLosEditorChannelChoices(chanCode);
+
+        document.getElementById('los-ed-min').value = Math.max(2, parseInt(plan.losMinNights, 10) || 7);
+        document.getElementById('los-ed-disc').value = Math.max(0, Math.min(95, parseFloat(plan.losDiscountPct) || 0));
+    }
+
+    refreshLosEditorPreview();
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+
+export async function saveLosPlanEditor() {
+    const planId = document.getElementById('los-ed-plan-id')?.value;
+    const kind = document.getElementById('los-ed-kind')?.value || 'derived';
+    const newMin = Math.max(1, parseInt(document.getElementById('los-ed-min')?.value, 10) || 7);
+    const newDisc = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-ed-disc')?.value) || 0));
+    const applyAllRooms = !!document.getElementById('los-ed-apply-all-rooms')?.checked;
+
+    if (kind === 'derived') {
+        const apiKey = window.channexConfig?.apiKey;
+        if (!apiKey) return customAlert("Channex Not Configured", "Missing Channex API Key in Setup Step 3.");
+
+        const dp = (window.channexDerivedPlans || []).find(p => p.id === planId);
+        if (!dp) return;
+
+        const meta = getDerivedPlanMeta(dp);
+        const chosenParentId = document.getElementById('los-ed-parent')?.value || meta.parentId;
+        const chosenParentMap = (window.channexRateMap || []).find(r => r.ratePlanId === chosenParentId);
+        const chosenParentObj = (window.channexRatePlans || []).find(p => p.id === chosenParentId);
+        const targetChan = resolveChannelCode(chosenParentMap?.channel || chosenParentObj?.attributes?.title || 'DEF');
+        const targetPol = isRefundableRatePlan(chosenParentMap || { ratePlanTitle: chosenParentObj?.attributes?.title }) ? 'ref' : 'non-ref';
+
+        const origParentObj = (window.channexRatePlans || []).find(p => p.id === meta.parentId);
+        const origParentMap = (window.channexRateMap || []).find(r => r.ratePlanId === meta.parentId);
+        const origParentChan = resolveChannelCode(origParentMap?.channel || origParentObj?.attributes?.title || 'DEF');
+        const origPlanChan = resolveChannelCode(meta.title);
+
+        const targets = applyAllRooms
+            ? (window.channexDerivedPlans || []).filter(other => {
+                const om = getDerivedPlanMeta(other);
+                if (other.id === dp.id) return true;
+                const opm = (window.channexRateMap || []).find(r => r.ratePlanId === om.parentId);
+                const opp = (window.channexRatePlans || []).find(p => p.id === om.parentId);
+                const oParentChan = resolveChannelCode(opm?.channel || opp?.attributes?.title || 'DEF');
+                return om.minStay === meta.minStay && oParentChan === origParentChan && resolveChannelCode(om.title) === origPlanChan;
+            })
+            : [dp];
+
+        try {
+            customAlert("Saving to Channex...", `Updating ${targets.length} derived plan(s)...`);
+            for (const targetDp of targets) {
+                const tMeta = getDerivedPlanMeta(targetDp);
+                let nextParentId = tMeta.parentId;
+                if (targetDp.id === dp.id) {
+                    nextParentId = chosenParentId;
+                } else {
+                    const roomParent = (window.channexRateMap || []).find(r =>
+                        r.channexRoomId === tMeta.roomTypeId &&
+                        !r.isLos &&
+                        !isEventRatePlan(r) &&
+                        resolveChannelCode(r.channel || r.ratePlanTitle) === targetChan &&
+                        (isRefundableRatePlan(r) ? 'ref' : 'non-ref') === targetPol
+                    );
+                    if (roomParent) nextParentId = roomParent.ratePlanId;
+                }
+
+                const baseOptions = Array.isArray(targetDp.attributes?.options) && targetDp.attributes.options.length > 0
+                    ? targetDp.attributes.options
+                    : [{ occupancy: 1, is_primary: true, rate: 0 }];
+                const pct = Math.max(0, Math.min(99, Number(newDisc) || 0));
+                const derivedRule = pct > 0 ? { rate: [["decrease_by_percent", String(pct)]] } : {};
+                const updatedOptions = baseOptions.map((opt, idx) => ({
+                    occupancy: opt.occupancy || 1,
+                    is_primary: opt.is_primary !== undefined ? !!opt.is_primary : idx === 0,
+                    rate: opt.rate ?? 0,
+                    derived_option: derivedRule
+                }));
+                const rateMode = updatedOptions.length > 1 ? 'cascade' : 'derived';
+
+                const payload = {
+                    rate_mode: rateMode,
+                    inherit_rate: true,
+                    inherit_closed_to_arrival: true,
+                    inherit_closed_to_departure: true,
+                    inherit_stop_sell: true,
+                    inherit_max_stay: true,
+                    inherit_min_stay_arrival: false,
+                    inherit_min_stay_through: false,
+                    min_stay_through: newMin,
+                    options: updatedOptions
+                };
+                if (nextParentId && nextParentId !== tMeta.parentId) {
+                    payload.parent_rate_plan_id = nextParentId;
+                }
+
+                const res = await ChannexClient.updateRatePlan(targetDp.id, payload, apiKey);
+                if (res?.data) {
+                    targetDp.attributes = { ...(targetDp.attributes || {}), ...(res.data.attributes || {}) };
+                    if (nextParentId) {
+                        targetDp.attributes.parent_rate_plan_id = nextParentId;
+                        targetDp.relationships = targetDp.relationships || {};
+                        targetDp.relationships.parent_rate_plan = { data: { id: nextParentId, type: 'rate_plan' } };
+                    }
+                    if (res.data.relationships) targetDp.relationships = res.data.relationships;
+                }
+            }
+
+            if (window.currentPropertyId) {
+                await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'properties', window.currentPropertyId), {
+                    channexDerivedPlans: serializeChannexList(window.channexDerivedPlans)
+                });
+            }
+            closeLosPlanEditorModal();
+            renderRateMatrix();
+            customAlert("Updated", `Saved ${targets.length} derived plan(s) to Channex (-${newDisc}%, ${newMin}+ nights).`);
+        } catch (err) {
+            console.error("[Save Derived Plan Editor Error]:", err);
+            customAlert("Update Failed", err.message);
+        }
+        return;
+    }
+
+    const plan = (window.channexRateMap || []).find(r => r.ratePlanId === planId);
+    if (!plan) return;
+
+    const newChan = document.getElementById('los-ed-channel')?.value || 'BDC';
+    const origChan = resolveChannelCode(plan.channel || 'DEF');
+    const origMin = parseInt(plan.losMinNights, 10) || 7;
+    const origPolicy = plan.policy || 'non-ref';
+
+    const targets = applyAllRooms
+        ? (window.channexRateMap || []).filter(r =>
+            r && r.isLos && (r.ratePlanId === plan.ratePlanId || (
+                resolveChannelCode(r.channel || 'DEF') === origChan &&
+                (r.policy || 'non-ref') === origPolicy &&
+                (parseInt(r.losMinNights, 10) || 7) === origMin
+            ))
+        )
+        : [plan];
+
+    targets.forEach(tgt => {
+        if (resolveChannelCode(tgt.channel || 'DEF') !== newChan) {
+            tgt.channelId = null;
+            tgt.connectionTitle = null;
+        }
+        tgt.channel = newChan;
+        tgt.isLos = true;
+        tgt.losMinNights = newMin;
+        tgt.losDiscountPct = newDisc;
+    });
+
+    try {
+        if (window.currentPropertyId) {
+            const propRef = doc(db, 'artifacts', appId, 'public', 'data', 'properties', window.currentPropertyId);
+            await updateDoc(propRef, { channexRateMap: window.channexRateMap });
+        }
+
+        const todayMs = parseYMD(getLocalYMD(new Date()));
+        for (let i = 0; i <= 365; i++) {
+            const dStr = getLocalYMD(new Date(todayMs + (i * 86400000)));
+            targets.forEach(tgt => {
+                if (typeof window.markCmDirty === 'function') window.markCmDirty(dStr, 'rate', `PLAN:${tgt.ratePlanId}`);
+            });
+        }
+
+        if (typeof window.markUnsavedChanges === 'function') window.markUnsavedChanges();
+        closeLosPlanEditorModal();
+        renderRateMatrix();
+        customAlert("LOS Rules Updated", `Updated ${targets.length} plan(s) (-${newDisc}%, ${newMin}+ nights).`);
+    } catch (err) {
+        console.error("[Save LOS Plan Editor Error]:", err);
+        customAlert("Save Error", err.message);
+    }
+}
+
 // Global Aliases & Bridges
 if (typeof window !== 'undefined') {
     window.renderRateMatrix = renderRateMatrix;
@@ -1669,6 +2187,7 @@ if (typeof window !== 'undefined') {
     window.cycleUnifiedRestriction = cycleUnifiedRestriction;
     window.unlockCellOverride = unlockCellOverride;
     window.setRoomLevel = setRoomLevel;
+    window.syncRateFilterDropdownUI = syncRateFilterDropdownUI;
     window.toggleGridRatesDropdown = toggleGridRatesDropdown;
     window.toggleGridViewDropdown = toggleGridViewDropdown;
     window.toggleGridRateFilter = toggleGridRateFilter;
@@ -1682,4 +2201,8 @@ if (typeof window !== 'undefined') {
     window.setChannelPreviewFilter = setChannelPreviewFilter;
     window.toggleRoomExpand = toggleRoomExpand;
     window.initGridUI = initGridUI;
+    window.openLosPlanEditorModal = openLosPlanEditorModal;
+    window.closeLosPlanEditorModal = closeLosPlanEditorModal;
+    window.refreshLosEditorPreview = refreshLosEditorPreview;
+    window.saveLosPlanEditor = saveLosPlanEditor;
 }

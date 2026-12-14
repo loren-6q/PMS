@@ -4,6 +4,7 @@
 // ==========================================================================
 
 let activeConfirmCallback = null;
+let activeSecondaryCallback = null;
 
 function ensureDialogElements() {
     let modal = document.getElementById('ww-universal-dialog-modal');
@@ -19,9 +20,12 @@ function ensureDialogElements() {
                 </div>
                 <div class="p-4 space-y-3">
                     <p id="ww-dialog-msg" class="font-bold text-slate-700 leading-relaxed whitespace-pre-line"></p>
-                    <div class="pt-2 border-t border-slate-100 flex justify-end gap-2">
+                    <div class="pt-2 border-t border-slate-100 flex flex-wrap justify-end gap-2">
                         <button type="button" id="ww-dialog-btn-cancel" onclick="window.closeCustomDialog()" class="hidden px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold uppercase rounded cursor-pointer text-[10px]">
                             Cancel
+                        </button>
+                        <button type="button" id="ww-dialog-btn-secondary" onclick="window.executeCustomDialogSecondary()" class="hidden px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-black uppercase rounded shadow-xs cursor-pointer text-[10px]">
+                            Keep
                         </button>
                         <button type="button" id="ww-dialog-btn-confirm" onclick="window.executeCustomDialogConfirm()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase rounded shadow-xs cursor-pointer text-[10px]">
                             OK
@@ -50,12 +54,15 @@ export function customAlert(title, message, isConfirm = false, onConfirm = null)
     const titleEl = document.getElementById('ww-dialog-title');
     const msgEl = document.getElementById('ww-dialog-msg');
     const cancelBtn = document.getElementById('ww-dialog-btn-cancel');
+    const secondaryBtn = document.getElementById('ww-dialog-btn-secondary');
     const confirmBtn = document.getElementById('ww-dialog-btn-confirm');
 
     if (titleEl) titleEl.innerText = title || "Notice";
     if (msgEl) msgEl.innerText = message || "";
 
     activeConfirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
+    activeSecondaryCallback = null;
+    if (secondaryBtn) secondaryBtn.classList.add('hidden');
 
     if (isConfirm) {
         if (cancelBtn) cancelBtn.classList.remove('hidden');
@@ -75,6 +82,61 @@ export function customAlert(title, message, isConfirm = false, onConfirm = null)
     modal.style.display = 'flex';
 }
 
+export function customChoiceDialog({
+    title = 'Choose Action',
+    message = '',
+    primaryLabel = 'Confirm',
+    secondaryLabel = '',
+    cancelLabel = 'Cancel',
+    primaryTone = 'indigo',
+    secondaryTone = 'slate',
+    onPrimary = null,
+    onSecondary = null
+} = {}) {
+    const modal = ensureDialogElements();
+    const titleEl = document.getElementById('ww-dialog-title');
+    const msgEl = document.getElementById('ww-dialog-msg');
+    const cancelBtn = document.getElementById('ww-dialog-btn-cancel');
+    const secondaryBtn = document.getElementById('ww-dialog-btn-secondary');
+    const confirmBtn = document.getElementById('ww-dialog-btn-confirm');
+
+    if (titleEl) titleEl.innerText = title;
+    if (msgEl) msgEl.innerText = message;
+
+    activeConfirmCallback = typeof onPrimary === 'function' ? onPrimary : null;
+    activeSecondaryCallback = typeof onSecondary === 'function' ? onSecondary : null;
+
+    const toneCls = {
+        indigo: 'bg-indigo-600 hover:bg-indigo-700 text-white',
+        emerald: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+        rose: 'bg-rose-600 hover:bg-rose-700 text-white',
+        amber: 'bg-amber-600 hover:bg-amber-700 text-white',
+        slate: 'bg-slate-700 hover:bg-slate-800 text-white'
+    };
+
+    if (cancelBtn) {
+        cancelBtn.innerText = cancelLabel || 'Cancel';
+        cancelBtn.classList.remove('hidden');
+    }
+
+    if (secondaryBtn) {
+        if (secondaryLabel) {
+            secondaryBtn.innerText = secondaryLabel;
+            secondaryBtn.className = `px-3 py-1.5 ${toneCls[secondaryTone] || toneCls.slate} font-black uppercase rounded shadow-xs cursor-pointer text-[10px]`;
+        } else {
+            secondaryBtn.classList.add('hidden');
+        }
+    }
+
+    if (confirmBtn) {
+        confirmBtn.innerText = primaryLabel;
+        confirmBtn.className = `px-4 py-1.5 ${toneCls[primaryTone] || toneCls.indigo} font-black uppercase rounded shadow-xs cursor-pointer text-[10px]`;
+    }
+
+    modal.classList.remove('hidden');
+    modal.style.display = 'flex';
+}
+
 export function closeCustomDialog() {
     const modal = document.getElementById('ww-universal-dialog-modal');
     if (modal) {
@@ -82,10 +144,19 @@ export function closeCustomDialog() {
         modal.style.display = 'none';
     }
     activeConfirmCallback = null;
+    activeSecondaryCallback = null;
 }
 
 export function executeCustomDialogConfirm() {
     const cb = activeConfirmCallback;
+    closeCustomDialog();
+    if (typeof cb === 'function') {
+        cb();
+    }
+}
+
+export function executeCustomDialogSecondary() {
+    const cb = activeSecondaryCallback;
     closeCustomDialog();
     if (typeof cb === 'function') {
         cb();
@@ -126,8 +197,10 @@ export function showToast(title, message = '', type = 'success') {
 
 if (typeof window !== 'undefined') {
     window.customAlert = customAlert;
+    window.customChoiceDialog = customChoiceDialog;
     window.closeCustomDialog = closeCustomDialog;
     window.executeCustomDialogConfirm = executeCustomDialogConfirm;
+    window.executeCustomDialogSecondary = executeCustomDialogSecondary;
     if (typeof window.showToast !== 'function') {
         window.showToast = showToast;
     }

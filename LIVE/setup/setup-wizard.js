@@ -7,9 +7,18 @@ import { auth, db, appId } from '../core/config.js';
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { customAlert } from '../core/ui-dialogs.js';
-import { loadPropertiesCatalog, toCanonicalPropId, getActivePropertyId } from '../core/properties.js';
+import { loadPropertiesCatalog, toCanonicalPropId, getActivePropertyId, parseChannexList, serializeChannexList } from '../core/properties.js';
 
-import { renderPaymentMethodsTable, renderAddonsTable, updateLogoPreview, normalizePaymentMethods } from './setup-profile.js';
+import {
+    renderPaymentMethodsTable,
+    renderAddonsTable,
+    updateLogoPreview,
+    normalizePaymentMethods,
+    renderEmailTemplatesSection,
+    updateSmtpSavedBadge,
+    updateEmailFromPreview,
+    saveGmailConfigFromInputs
+} from './setup-profile.js';
 import { renderRoomDefinitionsTable, compileRoomsFromDefinitions } from './setup-rooms.js';
 import { renderStep3UnifiedMapping } from './setup-mapping.js';
 import { renderPricingConfig } from './setup-pricing.js';
@@ -41,6 +50,7 @@ export function jumpStep(stepNum) {
     if (currentStep === 1) {
         renderPaymentMethodsTable();
         renderAddonsTable();
+        renderEmailTemplatesSection();
     } else if (currentStep === 2) {
         renderRoomDefinitionsTable();
     } else if (currentStep === 3) {
@@ -127,6 +137,21 @@ export async function loadPropertyData(propId) {
             setVal('prop-banner-url', data.bannerUrl);
             setVal('prop-icon-url', data.iconUrl);
             setVal('prop-stripe-pk', data.stripePublishableKey);
+            setVal('prop-confirmation-email', data.confirmationEmail);
+            setVal('prop-booking-engine-url', data.bookingEngineUrl);
+            setVal('prop-smtp-user', data.smtpUserDisplay);
+            setVal('prop-smtp-pass', '');
+            updateSmtpSavedBadge(Boolean(data.smtpConfigured), data.smtpUserDisplay || '');
+            const autoEmailEl = document.getElementById('prop-auto-email-confirm');
+            if (autoEmailEl) autoEmailEl.checked = data.autoEmailConfirmation === true;
+
+            window.emailTemplates = Array.isArray(data.emailTemplates) ? data.emailTemplates : [];
+            const stdSel = document.getElementById('prop-auto-tpl-std');
+            const evtSel = document.getElementById('prop-auto-tpl-evt');
+            const otaSel = document.getElementById('prop-auto-tpl-ota');
+            if (stdSel) stdSel.dataset.savedVal = data.autoEmailTemplateId || '';
+            if (evtSel) evtSel.dataset.savedVal = data.autoEmailEventTemplateId || '';
+            if (otaSel) otaSel.dataset.savedVal = data.autoEmailOtaTemplateId ?? '__SKIP__';
 
             updateLogoPreview('primary', data.logoUrl);
             updateLogoPreview('banner', data.bannerUrl);
@@ -136,10 +161,12 @@ export async function loadPropertyData(propId) {
             window.roomDefinitions = Array.isArray(data.roomDefinitions) ? data.roomDefinitions : [];
             window.paymentMethods = normalizePaymentMethods(Array.isArray(data.payments) ? data.payments : []);
             window.addonsList = Array.isArray(data.addons) && data.addons.length > 0 ? data.addons : null;
-            window.channexRooms = Array.isArray(data.channexRooms) ? data.channexRooms : [];
-            window.channexRatePlans = Array.isArray(data.channexRatePlans) ? data.channexRatePlans : [];
+            window.channexRooms = parseChannexList(data.channexRooms);
+            window.channexRatePlans = parseChannexList(data.channexRatePlans);
+            window.channexDerivedPlans = parseChannexList(data.channexDerivedPlans);
             window.channexMap = Array.isArray(data.channexMap) ? data.channexMap : [];
             window.channexRateMap = Array.isArray(data.channexRateMap) ? data.channexRateMap : [];
+            window.promoRules = Array.isArray(data.promoRules) ? data.promoRules : [];
             window.enableEventRates = data.enableEventRates !== undefined
                 ? !!data.enableEventRates
                 : ((data.events || []).length > 0);
@@ -166,6 +193,8 @@ export async function loadPropertyData(propId) {
 
             renderPaymentMethodsTable(window.paymentMethods);
             renderAddonsTable(window.addonsList);
+            renderEmailTemplatesSection();
+            updateEmailFromPreview();
             renderRoomDefinitionsTable();
             renderStep3UnifiedMapping();
             renderPricingConfig();
@@ -211,6 +240,13 @@ export async function savePropertyToDatabase(notify = true) {
             bannerUrl: document.getElementById('prop-banner-url')?.value || '',
             iconUrl: document.getElementById('prop-icon-url')?.value || '',
             stripePublishableKey: document.getElementById('prop-stripe-pk')?.value.trim() || '',
+            confirmationEmail: document.getElementById('prop-confirmation-email')?.value.trim() || '',
+            bookingEngineUrl: document.getElementById('prop-booking-engine-url')?.value.trim() || '',
+            autoEmailConfirmation: document.getElementById('prop-auto-email-confirm')?.checked === true,
+            autoEmailTemplateId: document.getElementById('prop-auto-tpl-std')?.value || '',
+            autoEmailEventTemplateId: document.getElementById('prop-auto-tpl-evt')?.value || '',
+            autoEmailOtaTemplateId: document.getElementById('prop-auto-tpl-ota')?.value ?? '__SKIP__',
+            emailTemplates: Array.isArray(window.emailTemplates) ? window.emailTemplates : [],
             payments: normalizePaymentMethods(window.paymentMethods || []),
             addons: window.addonsList || [],
             roomDefinitions: window.roomDefinitions || [],
@@ -219,8 +255,9 @@ export async function savePropertyToDatabase(notify = true) {
                 apiKey: document.getElementById('chan-api-key')?.value.trim() || '',
                 propId: document.getElementById('chan-prop-id')?.value.trim() || ''
             },
-            channexRooms: window.channexRooms || [],
-            channexRatePlans: window.channexRatePlans || [],
+            channexRooms: serializeChannexList(window.channexRooms),
+            channexRatePlans: serializeChannexList(window.channexRatePlans),
+            channexDerivedPlans: serializeChannexList(window.channexDerivedPlans),
             channexMap: (window.channexMap || []).filter(m => !m.pmsCategory || compiled.some(c => (c.category || '').trim().toLowerCase() === m.pmsCategory.trim().toLowerCase())),
             channexRateMap: (window.channexRateMap || []).filter(rp => !rp.pmsCategory || compiled.some(c => (c.category || '').trim().toLowerCase() === rp.pmsCategory.trim().toLowerCase())),
             enableEventRates: !!window.enableEventRates,
@@ -231,6 +268,14 @@ export async function savePropertyToDatabase(notify = true) {
         };
 
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'properties', propId), propData, { merge: true });
+
+        if (document.getElementById('prop-smtp-user')?.value.trim() && document.getElementById('prop-smtp-pass')?.value.trim()) {
+            try {
+                await saveGmailConfigFromInputs(false);
+            } catch (smtpSaveErr) {
+                console.warn('[Setup Gmail Config Save Warning]:', smtpSaveErr?.message || smtpSaveErr);
+            }
+        }
 
         // Keep master pricing doc synchronized with Step 4 rules & event curves
         const pricingUpdatePayload = {
@@ -258,10 +303,12 @@ export async function savePropertyToDatabase(notify = true) {
         }
 
         if (notify) customAlert("Saved", `Property configuration for "${propData.name}" saved and backed up.`);
+        return true;
 
     } catch (err) {
         console.error("[Setup Save Error]:", err);
         customAlert("Save Error", err.message);
+        return false;
     } finally {
         if (btn) { btn.disabled = false; btn.innerHTML = `<i data-lucide="save" size="13"></i> <span>SAVE</span>`; }
         if (btnFooter) { btnFooter.disabled = false; btnFooter.innerHTML = `<i data-lucide="save" size="12"></i> <span>SAVE</span>`; }

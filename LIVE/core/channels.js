@@ -3,7 +3,7 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-export const CHANNELS = Object.freeze({
+export const CHANNELS = {
     // Internal Base & Direct Operational Channels (Strict 3-Letter)
     DEF: { code: "DEF", name: "DEFAULT", label: "DEFAULT", sub: "Default Rate", isBase: true },
     WEB: { code: "WEB", name: "Direct Website", label: "Direct (Website)", sub: "Direct Engine", isBase: true },
@@ -11,45 +11,125 @@ export const CHANNELS = Object.freeze({
     MSG: { code: "MSG", name: "Direct Message", label: "WhatsApp / Direct MSG", sub: "Social / Messaging", isBase: true },
     PHN: { code: "PHN", name: "Phone", label: "Phone Reservation", sub: "Direct Phone", isBase: true },
 
-    // Global Major OTAs (Official Channex 3-Letter Shortcodes)
-    BDC: { code: "BDC", name: "Booking.com", label: "Booking.com", sub: "BDC Channel", isBase: false },
-    HWL: { code: "HWL", name: "Hostelworld", label: "Hostelworld", sub: "HWL Channel", isBase: false },
-    AGO: { code: "AGO", name: "Agoda", label: "Agoda", sub: "Agoda Channel", isBase: false },
-    EXP: { code: "EXP", name: "Expedia", label: "Expedia", sub: "Expedia Channel", isBase: false },
-    ABB: { code: "ABB", name: "Airbnb", label: "Airbnb", sub: "Airbnb Channel", isBase: false },
-    TRP: { code: "TRP", name: "Trip.com", label: "Trip.com / Ctrip", sub: "Trip.com Channel", isBase: false },
-    VRB: { code: "VRB", name: "Vrbo", label: "Vrbo / HomeAway", sub: "Vrbo Channel", isBase: false },
-    GGL: { code: "GGL", name: "Google Hotel Ads", label: "Google Hotels", sub: "Google Channel", isBase: false },
+    // 1. Global & Major Consumer OTAs (13 channels)
+    BDC: { code: "BDC", name: "Booking.com", label: "Booking.com", sub: "Global OTA", isBase: false },
+    ABB: { code: "ABB", name: "Airbnb", label: "Airbnb", sub: "Global OTA", isBase: false },
+    EXP: { code: "EXP", name: "Expedia", label: "Expedia", sub: "Global OTA", isBase: false },
+    VRB: { code: "VRB", name: "Vrbo", label: "Vrbo / HomeAway", sub: "Global OTA", isBase: false },
+    AGO: { code: "AGO", name: "Agoda", label: "Agoda", sub: "Global OTA", isBase: false },
+    TRP: { code: "TRP", name: "Trip.com", label: "Trip.com / Ctrip", sub: "Global OTA", isBase: false },
+    GGL: { code: "GGL", name: "Google Hotel Ads", label: "Google Hotels", sub: "Global OTA", isBase: false },
+    HWL: { code: "HWL", name: "Hostelworld", label: "Hostelworld", sub: "Global OTA", isBase: false },
+    HPR: { code: "HPR", name: "Hopper", label: "Hopper / Hopper Homes", sub: "Global OTA", isBase: false },
+    HTN: { code: "HTN", name: "HotelTonight", label: "HotelTonight", sub: "Global OTA", isBase: false },
+    EDR: { code: "EDR", name: "eDreams", label: "eDreams / ODIGEO", sub: "Global OTA", isBase: false },
+    PPL: { code: "PPL", name: "Priceline", label: "Priceline", sub: "Global OTA", isBase: false },
+    HCL: { code: "HCL", name: "HotelsCombined", label: "HotelsCombined", sub: "Global OTA", isBase: false },
 
-    // Asia-Pacific & Regional OTAs
-    TKT: { code: "TKT", name: "Tiket.com", label: "Tiket.com", sub: "Tiket Channel", isBase: false },
-    TVL: { code: "TVL", name: "Traveloka", label: "Traveloka", sub: "Traveloka Channel", isBase: false },
-    RAK: { code: "RAK", name: "Rakuten", label: "Rakuten Travel", sub: "Rakuten Channel", isBase: false },
-    FLI: { code: "FLI", name: "Fliggy", label: "Fliggy / Alibaba", sub: "Fliggy Channel", isBase: false },
-    MKP: { code: "MKP", name: "MakeMyTrip", label: "MakeMyTrip / Goibibo", sub: "MMT Channel", isBase: false },
-    PGI: { code: "PGI", name: "PegiPegi", label: "PegiPegi", sub: "PegiPegi Channel", isBase: false },
-
-    // European, Corporate & GDS Channels
-    CTZ: { code: "CTZ", name: "CultBooking", label: "CultBooking", sub: "CultBooking Channel", isBase: false },
-    DDC: { code: "DDC", name: "Despegar", label: "Despegar / Decolar", sub: "LATAM Channel", isBase: false },
-    OVK: { code: "OVK", name: "Ostrovok", label: "Ostrovok / Emerging Travel", sub: "Ostrovok Channel", isBase: false },
-    HBD: { code: "HBD", name: "Hotelbeds", label: "Hotelbeds", sub: "Bedbank Channel", isBase: false },
-    HRS: { code: "HRS", name: "HRS", label: "HRS Corporate", sub: "HRS Channel", isBase: false },
+    // 2. B2B Bedbanks, Wholesalers & GDS (19 channels)
+    HBD: { code: "HBD", name: "Hotelbeds", label: "Hotelbeds", sub: "B2B Bedbank", isBase: false },
+    WBD: { code: "WBD", name: "WebBeds", label: "WebBeds / DOTW", sub: "B2B Bedbank", isBase: false },
+    DDT: { code: "DDT", name: "DidaTravel", label: "DidaTravel", sub: "B2B Wholesaler", isBase: false },
     HYR: { code: "HYR", name: "HyperGuest", label: "HyperGuest Direct", sub: "B2B Channel", isBase: false },
-    FER: { code: "FER", name: "Feratel", label: "Feratel DeskLine", sub: "Alpine Channel", isBase: false },
-    ATV: { code: "ATV", name: "Atraveo", label: "Atraveo / e-domizil", sub: "Holiday Home Channel", isBase: false },
-    TRA: { code: "TRA", name: "Traum-Ferienwohnungen", label: "Traum", sub: "Vacation Rental Channel", isBase: false },
-    SZP: { code: "SZP", name: "Szallas", label: "Szallas.hu", sub: "CEE Channel", isBase: false },
-    BKG: { code: "BKG", name: "Bookeasy", label: "Bookeasy", sub: "Visitor Centre Channel", isBase: false },
-    RVE: { code: "RVE", name: "Roiback", label: "Roiback Direct", sub: "Direct Engine", isBase: false },
+    TGX: { code: "TGX", name: "TravelgateX", label: "TravelgateX", sub: "B2B Network", isBase: false },
+    TBO: { code: "TBO", name: "TBO Holidays", label: "TBO Holidays", sub: "B2B Wholesaler", isBase: false },
+    RCL: { code: "RCL", name: "Reconline", label: "Reconline", sub: "B2B Distributor", isBase: false },
+    RBS: { code: "RBS", name: "Roibos", label: "Roibos", sub: "B2B Marketplace", isBase: false },
+    ETG: { code: "ETG", name: "Emerging Travel Group", label: "Emerging Travel Group / RateHawk", sub: "B2B Wholesaler", isBase: false },
+    OVK: { code: "OVK", name: "Ostrovok", label: "Ostrovok", sub: "B2B / OTA Channel", isBase: false },
     SBR: { code: "SBR", name: "Sabre", label: "Sabre SynXis", sub: "GDS Channel", isBase: false },
     AMB: { code: "AMB", name: "Amadeus", label: "Amadeus GDS", sub: "GDS Channel", isBase: false },
-    TPO: { code: "TPO", name: "Travelport", label: "Travelport / Galileo", sub: "GDS Channel", isBase: false }
-});
+    TPO: { code: "TPO", name: "Travelport", label: "Travelport / Galileo", sub: "GDS Channel", isBase: false },
+    GTR: { code: "GTR", name: "G2 Travel", label: "G2 Travel", sub: "B2B Wholesaler", isBase: false },
+    MKT: { code: "MKT", name: "Miki Travel", label: "Miki Travel", sub: "B2B Wholesaler", isBase: false },
+    DHC: { code: "DHC", name: "DerbySoft", label: "DerbySoft", sub: "B2B Connectivity", isBase: false },
+    W2M: { code: "W2M", name: "World2Meet", label: "World2Meet", sub: "B2B Bedbank", isBase: false },
+    SGT: { code: "SGT", name: "Tourico Holidays", label: "Tourico Holidays", sub: "B2B Wholesaler", isBase: false },
+    RVE: { code: "RVE", name: "Roiback", label: "Roiback Direct", sub: "Direct / B2B Engine", isBase: false },
 
-export const CANONICAL_OTA_LIST = Object.freeze(
-    Object.values(CHANNELS).filter(ch => !ch.isBase)
-);
+    // 3. European & Latin American Regional OTAs (22 channels)
+    C24: { code: "C24", name: "Check24", label: "Check24", sub: "Europe OTA", isBase: false },
+    DDC: { code: "DDC", name: "Despegar", label: "Despegar / Decolar", sub: "LATAM OTA", isBase: false },
+    SZP: { code: "SZP", name: "Szallas", label: "Szallas.hu", sub: "CEE OTA", isBase: false },
+    FER: { code: "FER", name: "Feratel", label: "Feratel DeskLine", sub: "Alpine Channel", isBase: false },
+    TVM: { code: "TVM", name: "Travelminit", label: "Travelminit", sub: "CEE OTA", isBase: false },
+    NCW: { code: "NCW", name: "Nocowanie.pl", label: "Nocowanie.pl", sub: "Poland OTA", isBase: false },
+    HTC: { code: "HTC", name: "Hotely.cz", label: "Hotely.cz", sub: "Czech OTA", isBase: false },
+    PTV: { code: "PTV", name: "PriceTravel", label: "PriceTravel", sub: "LATAM OTA", isBase: false },
+    CTZ: { code: "CTZ", name: "CultBooking", label: "CultBooking", sub: "Europe Channel", isBase: false },
+    ATV: { code: "ATV", name: "Atraveo", label: "Atraveo / e-domizil", sub: "Europe Vacation", isBase: false },
+    TRA: { code: "TRA", name: "Traum-Ferienwohnungen", label: "Traum-Ferienwohnungen", sub: "Europe Vacation", isBase: false },
+    HRS: { code: "HRS", name: "HRS", label: "HRS Corporate", sub: "Europe Corporate", isBase: false },
+    HDE: { code: "HDE", name: "Hotel.de", label: "Hotel.de / Hotel.info", sub: "Europe OTA", isBase: false },
+    EHG: { code: "EHG", name: "ehotel", label: "ehotel", sub: "Europe Corporate", isBase: false },
+    KZH: { code: "KZH", name: "Kurzurlaub.de", label: "Kurzurlaub.de", sub: "DACH OTA", isBase: false },
+    BKM: { code: "BKM", name: "Bookassist", label: "Bookassist", sub: "Europe Direct", isBase: false },
+    HLM: { code: "HLM", name: "Holidu", label: "Holidu", sub: "Europe Vacation", isBase: false },
+    CVR: { code: "CVR", name: "CheckVienna", label: "CheckVienna", sub: "Europe Regional", isBase: false },
+    ALM: { code: "ALM", name: "Almundo", label: "Almundo", sub: "LATAM OTA", isBase: false },
+    BST: { code: "BST", name: "BestDay", label: "BestDay", sub: "LATAM OTA", isBase: false },
+    TRV: { code: "TRV", name: "Trivago", label: "Trivago Express", sub: "Europe Meta", isBase: false },
+    WKN: { code: "WKN", name: "Weekendesk", label: "Weekendesk", sub: "Europe Packages", isBase: false },
+
+    // 4. Asia-Pacific & Middle East OTAs (15 channels)
+    TVL: { code: "TVL", name: "Traveloka", label: "Traveloka", sub: "APAC OTA", isBase: false },
+    MKP: { code: "MKP", name: "MakeMyTrip", label: "MakeMyTrip / Goibibo", sub: "India OTA", isBase: false },
+    KLK: { code: "KLK", name: "Klook", label: "Klook", sub: "APAC OTA", isBase: false },
+    TKT: { code: "TKT", name: "Tiket.com", label: "Tiket.com", sub: "Indonesia OTA", isBase: false },
+    YTR: { code: "YTR", name: "Yatra", label: "Yatra", sub: "India OTA", isBase: false },
+    HTR: { code: "HTR", name: "Hoterip", label: "Hoterip", sub: "APAC OTA", isBase: false },
+    ASC: { code: "ASC", name: "Ascend Travel", label: "Ascend Travel", sub: "APAC OTA", isBase: false },
+    BKG: { code: "BKG", name: "Bookeasy", label: "Bookeasy", sub: "Australia Channel", isBase: false },
+    KZN: { code: "KZN", name: "Kizan Tourism", label: "Kizan Tourism", sub: "Middle East OTA", isBase: false },
+    RAK: { code: "RAK", name: "Rakuten", label: "Rakuten Travel", sub: "Japan OTA", isBase: false },
+    FLI: { code: "FLI", name: "Fliggy", label: "Fliggy / Alibaba", sub: "China OTA", isBase: false },
+    PGI: { code: "PGI", name: "PegiPegi", label: "PegiPegi", sub: "Indonesia OTA", isBase: false },
+    CTK: { code: "CTK", name: "Cleartrip", label: "Cleartrip", sub: "India / MENA OTA", isBase: false },
+    EZY: { code: "EZY", name: "EaseMyTrip", label: "EaseMyTrip", sub: "India OTA", isBase: false },
+    JLN: { code: "JLN", name: "Jalan", label: "Jalan / Recruit", sub: "Japan OTA", isBase: false },
+
+    // 5. Outdoor, Camping & Niche Stays (10 channels)
+    HIP: { code: "HIP", name: "Hipcamp", label: "Hipcamp", sub: "Outdoor / Camping", isBase: false },
+    PCH: { code: "PCH", name: "Pitchup", label: "Pitchup", sub: "Outdoor / Camping", isBase: false },
+    GLH: { code: "GLH", name: "Glamping Hub", label: "Glamping Hub", sub: "Niche / Glamping", isBase: false },
+    CTV: { code: "CTV", name: "Ctoutvert", label: "Ctoutvert / Secureholiday", sub: "Camping Channel", isBase: false },
+    VCS: { code: "VCS", name: "VacanceSelect", label: "VacanceSelect", sub: "Outdoor / Holiday", isBase: false },
+    S2N: { code: "S2N", name: "Spot2Nite", label: "Spot2Nite", sub: "RV / Camping", isBase: false },
+    MMS: { code: "MMS", name: "Mr & Mrs Smith", label: "Mr & Mrs Smith", sub: "Boutique / Luxury", isBase: false },
+    TBL: { code: "TBL", name: "Tablet Hotels", label: "Tablet Hotels / Michelin", sub: "Boutique / Luxury", isBase: false },
+    HMP: { code: "HMP", name: "Homes & Villas", label: "Homes & Villas by Marriott", sub: "Niche Stays", isBase: false },
+    PLS: { code: "PLS", name: "Plum Guide", label: "Plum Guide", sub: "Curated Stays", isBase: false }
+};
+
+export const CANONICAL_OTA_LIST = Object.values(CHANNELS).filter(ch => !ch.isBase);
+
+export function registerDynamicChannels(channelList = []) {
+    if (!Array.isArray(channelList) || channelList.length === 0) return;
+    const dynamicMap = {};
+    channelList.forEach(item => {
+        const attr = item?.attributes || item || {};
+        const rawCode = String(attr.code || attr.id || item?.id || '').trim();
+        const title = String(attr.title || attr.name || rawCode).trim();
+        if (!rawCode && !title) return;
+        const resolved = resolveChannelCode(rawCode || title);
+        const code = (resolved && resolved !== 'DEF' && resolved !== 'WEB')
+            ? resolved
+            : (rawCode.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || '');
+        if (!code || code === 'DEF' || code === 'WEB') return;
+        dynamicMap[code] = title;
+        if (!CHANNELS[code]) {
+            const entry = { code, name: title, label: title, sub: 'Channex Channel', isBase: false };
+            CHANNELS[code] = entry;
+            CANONICAL_OTA_LIST.push(entry);
+        }
+    });
+    try {
+        if (typeof localStorage !== 'undefined' && Object.keys(dynamicMap).length > 0) {
+            const prev = JSON.parse(localStorage.getItem('channex_dynamic_channels') || '{}');
+            localStorage.setItem('channex_dynamic_channels', JSON.stringify({ ...prev, ...dynamicMap }));
+        }
+    } catch (e) {}
+}
 
 export function resolveChannelCode(rawString) {
     if (!rawString) return "WEB";
@@ -60,7 +140,9 @@ export function resolveChannelCode(rawString) {
     if (clean === "DIR" || clean === "DIRECT") return "WEB";
 
     try {
-        const cached = JSON.parse(localStorage.getItem('channex_dynamic_channels') || '{}');
+        const cached = typeof localStorage !== 'undefined'
+            ? JSON.parse(localStorage.getItem('channex_dynamic_channels') || '{}')
+            : {};
         if (cached[clean]) return clean;
     } catch (e) {}
 
@@ -88,8 +170,47 @@ export function resolveChannelCode(rawString) {
         [/\b(TRP|TRIP(COM|\.COM)?|CTRIP)\b/i, "TRP"],
         [/\b(VRB|VRBO|HOMEAWAY)\b/i, "VRB"],
         [/\b(GGL|GOOGLE)\b/i, "GGL"],
+        [/\b(HOPPER)\b/i, "HPR"],
+        [/\b(HOTEL\s*TONIGHT|HOTELTONIGHT)\b/i, "HTN"],
+        [/\b(EDREAMS|ODIGEO)\b/i, "EDR"],
+        [/\b(PRICELINE)\b/i, "PPL"],
+        [/\b(HOTELS\s*COMBINED|HOTELSCOMBINED)\b/i, "HCL"],
+        [/\b(HOTELBEDS)\b/i, "HBD"],
+        [/\b(WEBBEDS|DOTW)\b/i, "WBD"],
+        [/\b(DIDATRAVEL|DIDA\s*TRAVEL)\b/i, "DDT"],
+        [/\b(HYPERGUEST)\b/i, "HYR"],
+        [/\b(TRAVELGATEX)\b/i, "TGX"],
+        [/\b(TBO|TBO\s*HOLIDAYS)\b/i, "TBO"],
+        [/\b(RECONLINE)\b/i, "RCL"],
+        [/\b(ROIBOS)\b/i, "RBS"],
+        [/\b(EMERGING\s*TRAVEL|RATEHAWK)\b/i, "ETG"],
+        [/\b(OSTROVOK)\b/i, "OVK"],
+        [/\b(WORLD2MEET|W2M)\b/i, "W2M"],
+        [/\b(CHECK24)\b/i, "C24"],
+        [/\b(DESPEGAR|DECOLAR)\b/i, "DDC"],
+        [/\b(SZALLAS)\b/i, "SZP"],
+        [/\b(FERATEL)\b/i, "FER"],
+        [/\b(TRAVELMINIT)\b/i, "TVM"],
+        [/\b(NOCOWANIE)\b/i, "NCW"],
+        [/\b(HOTELY\.CZ)\b/i, "HTC"],
+        [/\b(PRICETRAVEL)\b/i, "PTV"],
         [/\b(TKT|TIKET(COM|\.COM)?)\b/i, "TKT"],
         [/\b(TVL|TRAVELOKA)\b/i, "TVL"],
+        [/\b(KLOOK)\b/i, "KLK"],
+        [/\b(MAKEMYTRIP|GOIBIBO)\b/i, "MKP"],
+        [/\b(YATRA)\b/i, "YTR"],
+        [/\b(HOTERIP)\b/i, "HTR"],
+        [/\b(ASCEND\s*TRAVEL)\b/i, "ASC"],
+        [/\b(BOOKEASY)\b/i, "BKG"],
+        [/\b(KIZAN)\b/i, "KZN"],
+        [/\b(HIPCAMP)\b/i, "HIP"],
+        [/\b(PITCHUP)\b/i, "PCH"],
+        [/\b(GLAMPING\s*HUB)\b/i, "GLH"],
+        [/\b(CTOUTVERT|SECUREHOLIDAY)\b/i, "CTV"],
+        [/\b(VACANCESELECT)\b/i, "VCS"],
+        [/\b(SPOT2NITE)\b/i, "S2N"],
+        [/\b(MR\s*(&|AND)\s*MRS\s*SMITH)\b/i, "MMS"],
+        [/\b(TABLET\s*HOTELS?|TABLET\s*MICHELIN)\b/i, "TBL"],
         [/\b(WEB|DIRECT|WEBSITE|WALKIN|WALK-IN)\b/i, "WEB"],
         [/\b(DEF|DEFAULT)\b/i, "DEF"]
     ];

@@ -3,9 +3,12 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { STATUS_CYCLE, isOccupyingBooking } from '../core/occupancy.js';
+import { STATUS_CYCLE, isOccupyingBooking, isCalendarRowBooking, getOccupiedRoomSet, isRoomInOccupiedSet, findRoomCollisions } from '../core/occupancy.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId, toDisplayPropKey, resolveHotelRoom, getRoomDisplayName, matchesRoom } from '../core/properties.js';
+import { toCanonicalPropId, toDisplayPropKey, resolveHotelRoom, resolveCanonicalRoomId, getRoomDisplayName, matchesRoom } from '../core/properties.js';
+import { customAlert, customChoiceDialog, showToast } from '../core/ui-dialogs.js';
+import { suggestClosestAvailableRoom } from '../parser/room-assigner.js';
+import { extractInvoiceExtraCharges } from './pms-folio-invoice.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -53,12 +56,107 @@ document.addEventListener('mouseup', () => {
     if (isDragging) isDragging = false;
 });
 
-export const closeGuestModal = () => {
+let guestModalBaseline = null;
+
+export const isGuestModalOpen = () => {
+    const m = $('guest-modal');
+    if (!m) return false;
+    return m.classList.contains('active') || m.style.display === 'flex';
+};
+
+export const getGuestModalSnapshot = () => {
+    const stateBtnVal = id => String($(id)?.dataset?.state || '0');
+    const assigned = Array.from($$('.assigned-room-select') || []).map(s => String(s.value || '').trim());
+    const payments = Array.from($$('.payment-row') || []).map(r => ([
+        String(r.querySelector('.pay-date')?.value || ''),
+        Number(r.querySelector('.pay-amt')?.value || 0).toFixed(2),
+        String(r.querySelector('.pay-method')?.value || '')
+    ]));
+    return JSON.stringify({
+        id: $('guest-id')?.value || '',
+        firstName: $('first-name')?.value || '',
+        lastName: $('last-name')?.value || '',
+        phone: $('phone')?.value || '',
+        country: $('guest-country')?.value || '',
+        email: $('email')?.value || '',
+        bookedType: $('booked-type')?.value || '',
+        checkIn: $('check-in')?.value || '',
+        checkOut: $('check-out')?.value || '',
+        bookDate: $('booking-date')?.value || '',
+        bookId: $('booking-id')?.value || '',
+        linkedId: $('link-code')?.value || '',
+        pax: String($('pax-count')?.value || '1'),
+        source: $('booking-source')?.value || '',
+        notes: $('guest-notes')?.value || '',
+        totalPrice: Number($('total-price')?.value || 0).toFixed(2),
+        netPrice: Number($('net-price')?.value || 0).toFixed(2),
+        status: $('guest-status-hidden')?.value || 'future',
+        badCC: $('bad-cc-box')?.dataset?.bad === 'true',
+        multi: [
+            stateBtnVal('email-confirm-btn'),
+            stateBtnVal('email-prepost-btn'),
+            stateBtnVal('email-special-btn'),
+            stateBtnVal('refund-btn'),
+            stateBtnVal('upgrade-btn'),
+            stateBtnVal('rating-btn'),
+            stateBtnVal('ext-btn')
+        ],
+        rooms: assigned,
+        payments,
+        extraCharges: Array.isArray(window.activeExtraCharges) ? window.activeExtraCharges : []
+    });
+};
+
+export const captureGuestModalBaseline = () => {
+    guestModalBaseline = isGuestModalOpen() ? getGuestModalSnapshot() : null;
+};
+
+export const hasUnsavedGuestModalChanges = () => {
+    if (!isGuestModalOpen() || guestModalBaseline === null) return false;
+    return getGuestModalSnapshot() !== guestModalBaseline;
+};
+
+export const guardUnsavedGuestChanges = (onProceed) => {
+    if (typeof onProceed !== 'function') return;
+    if (!isGuestModalOpen() || !hasUnsavedGuestModalChanges()) {
+        onProceed();
+        return;
+    }
+    const guestLabel = `${$('first-name')?.value || ''} ${$('last-name')?.value || ''}`.trim() || 'this booking';
+    customChoiceDialog({
+        title: "Unsaved Changes",
+        message: `You have unsaved edits on ${guestLabel}.\n\nSave or discard changes before continuing?`,
+        primaryLabel: "Save & Continue",
+        secondaryLabel: "Discard",
+        cancelLabel: "Keep Editing",
+        primaryTone: "indigo",
+        secondaryTone: "rose",
+        onPrimary: () => {
+            if (typeof window.saveBooking === 'function') {
+                window.saveBooking(false, onProceed);
+            } else {
+                onProceed();
+            }
+        },
+        onSecondary: () => {
+            onProceed();
+        }
+    });
+};
+
+export const closeGuestModal = (force = false) => {
+    const forceClose = force === true;
+    if (!forceClose && isGuestModalOpen() && hasUnsavedGuestModalChanges()) {
+        guardUnsavedGuestChanges(() => closeGuestModal(true));
+        return;
+    }
     const m = $('guest-modal');
     if (m) {
         m.classList.remove('active');
         m.style.display = 'none';
     }
+    guestModalBaseline = null;
+    window._paxBedMismatchDismissed = false;
 };
 
 export const closeModal = id => {
@@ -187,6 +285,32 @@ export const cycleStatus = () => {
     const hiddenInput = $('guest-status-hidden');
     if (hiddenInput) hiddenInput.value = nO.val;
     updateVolSyncButtonVisibility(nO.val);
+
+    if (window.updateAvailableRooms) window.updateAvailableRooms();
+
+    const cI = $('check-in')?.value;
+    const cO = $('check-out')?.value;
+    const cId = $('guest-id')?.value || null;
+    const assignedRooms = Array.from($$('.assigned-room-select') || []).map(s => s.value).filter(Boolean);
+    if (cI && cO && assignedRooms.length > 0 && isCalendarRowBooking(nO.val, true)) {
+        const collisions = findRoomCollisions({
+            bookingId: cId,
+            propertyId: getPropId(),
+            checkIn: cI,
+            checkOut: cO,
+            roomIds: assignedRooms,
+            includeCheckedOut: true,
+            bookings: getStaff(),
+            hotelRooms: getHotelRooms()
+        });
+        if (collisions.length > 0) {
+            const first = collisions[0];
+            customAlert(
+                "Room Overlap Warning",
+                `Changing status to ${nO.val.toUpperCase()} causes a room collision:\n\nRoom ${first.roomDisplay} is already occupied by ${first.conflictGuest} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).\n\nPick an open room or use Swap before saving.`
+            );
+        }
+    }
 };
 
 export const setMulti = (id, state, labels, classes) => {
@@ -349,50 +473,27 @@ export const adjustPax = delta => {
 // 4. ROOM AVAILABILITY & BED SELECTION CONTROLLER
 // --------------------------------------------------------------------------
 
-export const isRoomOccupied = (roomId, occSet) => {
-    if (!roomId || !occSet || occSet.size === 0) return false;
-    const upper = String(roomId).trim().toUpperCase();
-    if (occSet.has(upper)) return true;
-    const hotelRooms = getHotelRooms();
-    for (const occRoom of occSet) {
-        if (matchesRoom(occRoom, roomId, hotelRooms)) {
-            return true;
-        }
-    }
-    return false;
-};
+export const isRoomOccupied = (roomId, occSet) => isRoomInOccupiedSet(roomId, occSet, getHotelRooms());
 
-export const getOccupiedRooms = (checkInStr, checkOutStr, excludeBookingId = null) => {
-    const occ = new Set();
-    const sU = parseYMD(checkInStr), eU = parseYMD(checkOutStr);
-    if (!sU || !eU) return occ;
-    const curProp = getPropId();
-
-    getStaff().forEach(s => {
-        if (s.id === excludeBookingId) return;
-        if (toCanonicalPropId(s.property) !== curProp) return;
-
-        const rList = getRooms(s);
-        const hasAssignedRoom = rList.some(Boolean);
-        if (!isOccupyingBooking(s.status, hasAssignedRoom)) return;
-
-        if (sU < parseYMD(s.checkOut) && parseYMD(s.checkIn) < eU) {
-            rList.forEach(r => {
-                if (!r) return;
-                occ.add(String(r).trim().toUpperCase());
-                const uiR = window.dbToUiRoom ? window.dbToUiRoom(r) : r;
-                if (uiR) occ.add(String(uiR).trim().toUpperCase());
-            });
-        }
-    });
-    return occ;
-};
+export const getOccupiedRooms = (checkInStr, checkOutStr, excludeBookingId = null, includeCheckedOut = true) => getOccupiedRoomSet({
+    propertyId: getPropId(),
+    checkIn: checkInStr,
+    checkOut: checkOutStr,
+    excludeBookingId,
+    includeCheckedOut,
+    bookings: getStaff(),
+    hotelRooms: getHotelRooms()
+});
 
 export const updateAvailableRooms = () => {
     const cI = $('check-in')?.value, cO = $('check-out')?.value, cId = $('guest-id')?.value;
     if (!cI || !cO) return;
-    const occ = getOccupiedRooms(cI, cO, cId);
+    const curStat = $('guest-status-hidden')?.value || 'future';
+    const isCurCalRow = isCalendarRowBooking(curStat, true);
+    const occ = getOccupiedRooms(cI, cO, cId, true);
+    const hotelRooms = getHotelRooms();
     const allSelects = Array.from($$('.assigned-room-select'));
+    const conflictMessages = [];
 
     allSelects.forEach((sel, selIdx) => {
         const cur = sel.value;
@@ -420,7 +521,53 @@ export const updateAvailableRooms = () => {
             }
         });
         sel.value = cur;
+
+        const hasRoomConflict = Boolean(cur) && isCurCalRow && (
+            isRoomOccupied(cur, occ) ||
+            selectedElsewhere.has(String(cur).trim().toUpperCase())
+        );
+
+        if (hasRoomConflict) {
+            sel.classList.remove('border-blue-300', 'text-blue-800', 'bg-white', 'focus:ring-blue-500');
+            sel.classList.add('border-red-500', 'text-red-700', 'bg-red-50', 'focus:ring-red-500');
+            const disp = getRoomDisplayName(cur, hotelRooms) || cur;
+            const collisions = findRoomCollisions({
+                bookingId: cId || null,
+                propertyId: getPropId(),
+                checkIn: cI,
+                checkOut: cO,
+                roomIds: [cur],
+                includeCheckedOut: true,
+                bookings: getStaff(),
+                hotelRooms
+            });
+            if (collisions.length > 0) {
+                conflictMessages.push(`${disp}: occupied by ${collisions[0].conflictGuest} (${collisions[0].conflictingBooking.checkIn} → ${collisions[0].conflictingBooking.checkOut})`);
+            } else {
+                conflictMessages.push(`${disp}: duplicate room selection`);
+            }
+        } else {
+            sel.classList.remove('border-red-500', 'text-red-700', 'bg-red-50', 'focus:ring-red-500');
+            sel.classList.add('border-blue-300', 'text-blue-800', 'bg-white', 'focus:ring-blue-500');
+            sel.dataset.prevValue = cur || "";
+        }
     });
+
+    const container = $('assigned-rooms-container');
+    if (container) {
+        let banner = $('room-conflict-banner');
+        if (conflictMessages.length > 0) {
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'room-conflict-banner';
+                banner.className = 'text-[10px] font-black text-red-700 bg-red-50 border border-red-300 rounded px-2 py-1 leading-tight';
+                container.appendChild(banner);
+            }
+            banner.innerHTML = `⚠️ OVERLAP: ${conflictMessages.join(' • ')}`;
+        } else if (banner) {
+            banner.remove();
+        }
+    }
 };
 
 export function addRoomSelect(val = "", isManualAdd = false) {
@@ -433,7 +580,44 @@ export function addRoomSelect(val = "", isManualAdd = false) {
     w.className = "flex items-stretch gap-1 w-full";
     sel.className = "assigned-room-select flex-1 min-w-0 bg-white border border-blue-300 text-xs font-bold uppercase text-blue-800 rounded px-1 py-1 outline-none shadow-sm cursor-pointer focus:ring-2 focus:ring-blue-500 text-ellipsis";
     sel.innerHTML = `<option value="">-- UNASSIGNED TRAY --</option>`;
-    sel.onchange = updateAvailableRooms;
+
+    sel.onchange = () => {
+        const picked = sel.value;
+        const cI = $('check-in')?.value, cO = $('check-out')?.value, cId = $('guest-id')?.value;
+        const curStat = $('guest-status-hidden')?.value || 'future';
+        if (picked && cI && cO && isCalendarRowBooking(curStat, true)) {
+            const occ = getOccupiedRooms(cI, cO, cId, true);
+            const otherSelected = new Set(
+                Array.from($$('.assigned-room-select'))
+                    .filter(s => s !== sel)
+                    .map(s => String(s.value || '').trim().toUpperCase())
+                    .filter(Boolean)
+            );
+            const isDup = otherSelected.has(String(picked).trim().toUpperCase());
+            if (isRoomOccupied(picked, occ) || isDup) {
+                const disp = getRoomDisplayName(picked, getHotelRooms()) || picked;
+                const collisions = findRoomCollisions({
+                    bookingId: cId || null,
+                    propertyId: getPropId(),
+                    checkIn: cI,
+                    checkOut: cO,
+                    roomIds: [picked],
+                    includeCheckedOut: true,
+                    bookings: getStaff(),
+                    hotelRooms: getHotelRooms()
+                });
+                const detail = isDup
+                    ? `Room ${disp} is already selected on another slot of this booking.`
+                    : `Room ${disp} is already occupied during ${cI} → ${cO}${collisions[0] ? ` by ${collisions[0].conflictGuest}` : ''}.\n\nPlease pick an open room or use Swap (↔).`;
+                customAlert("Room Occupied", detail);
+                sel.value = sel.dataset.prevValue || "";
+                updateAvailableRooms();
+                return;
+            }
+        }
+        sel.dataset.prevValue = picked || "";
+        updateAvailableRooms();
+    };
 
     let cg = '', og = null;
     let lastBaseRoom = null;
@@ -473,13 +657,19 @@ export function addRoomSelect(val = "", isManualAdd = false) {
         og.appendChild(opt);
     });
 
+    const existingBanner = $('room-conflict-banner');
+    const cI = $('check-in')?.value, cO = $('check-out')?.value, cId = $('guest-id')?.value;
+    const curStat = $('guest-status-hidden')?.value || 'future';
+
     if (val) {
-        const cI = $('check-in')?.value, cO = $('check-out')?.value, cId = $('guest-id')?.value;
-        const curStat = $('guest-status-hidden')?.value || 'future';
         const isNewUnsaved = !cId;
-        const blockedForNew = isNewUnsaved && cI && cO && isOccupyingBooking(curStat, true) && isRoomOccupied(val, getOccupiedRooms(cI, cO, null));
+        const blockedForNew = isNewUnsaved && cI && cO && isCalendarRowBooking(curStat, true) && isRoomOccupied(val, getOccupiedRooms(cI, cO, null, true));
         if (blockedForNew) {
             sel.value = "";
+            sel.dataset.prevValue = "";
+            const disp = getRoomDisplayName(val, getHotelRooms()) || val;
+            if (!Array.isArray(window._clearedConflictRooms)) window._clearedConflictRooms = [];
+            window._clearedConflictRooms.push(disp);
         } else {
             const hotelRooms = getHotelRooms();
             const resolvedRoom = resolveHotelRoom(val, hotelRooms);
@@ -503,9 +693,27 @@ export function addRoomSelect(val = "", isManualAdd = false) {
                 sel.appendChild(legacyOpt);
                 sel.value = targetVal;
             }
+            sel.dataset.prevValue = sel.value || "";
         }
+    } else if (isManualAdd && cI && cO) {
+        const orderedChosen = Array.from($$('.assigned-room-select')).map(s => String(s.value || '').trim()).filter(Boolean);
+        const pickerFn = window.suggestClosestAvailableRoom || suggestClosestAvailableRoom;
+        const picked = pickerFn({
+            checkIn: cI,
+            checkOut: cO,
+            referenceRoomIds: orderedChosen,
+            excludeRoomIds: orderedChosen,
+            excludeBookingId: cId || null,
+            bookedType: $('booked-type')?.value || '',
+            bookings: getStaff(),
+            hotelRooms: getHotelRooms(),
+            propertyId: getPropId()
+        }) || "";
+        sel.value = picked;
+        sel.dataset.prevValue = picked;
     } else {
         sel.value = "";
+        sel.dataset.prevValue = "";
     }
 
     const del = document.createElement('button');
@@ -515,7 +723,7 @@ export function addRoomSelect(val = "", isManualAdd = false) {
 
     del.onclick = () => {
         w.remove();
-        if (c.children.length === 0) {
+        if (c.querySelectorAll('.assigned-room-select').length === 0) {
             addRoomSelect("", false);
         }
         updateAvailableRooms();
@@ -523,7 +731,11 @@ export function addRoomSelect(val = "", isManualAdd = false) {
 
     w.appendChild(sel);
     w.appendChild(del);
-    c.appendChild(w);
+    if (existingBanner && existingBanner.parentNode === c) {
+        c.insertBefore(w, existingBanner);
+    } else {
+        c.appendChild(w);
+    }
     updateAvailableRooms();
 }
 
@@ -608,6 +820,8 @@ export const openGuestModal = (s = {}) => {
 
     if ($('net-price')) $('net-price').dataset.override = s.netOverride ? 'true' : 'false';
     if ($('assigned-rooms-container')) $('assigned-rooms-container').innerHTML = '';
+    window._clearedConflictRooms = [];
+    window._paxBedMismatchDismissed = false;
 
     const rL = getRooms(s).length ? getRooms(s) : (isN ? [] : [""]);
     if (rL.length > 0) {
@@ -621,7 +835,10 @@ export const openGuestModal = (s = {}) => {
         s.payments.forEach(p => window.addPaymentRow(p.date, Number(p.amt || 0).toFixed(2), p.method, true));
     }
 
-    window.activeExtraCharges = Array.isArray(s.extraCharges) ? [...s.extraCharges] : [];
+    const activeCurrency = String(window.currentPropertyConfig?.currency || 'THB').toUpperCase();
+    window.activeExtraCharges = isN
+        ? []
+        : extractInvoiceExtraCharges(s, s.checkIn || getLocalYMD(new Date()), activeCurrency);
     if (window.renderExtraCharges) window.renderExtraCharges();
 
     window.activeBookingStripeState = isN ? null : {
@@ -641,7 +858,31 @@ export const openGuestModal = (s = {}) => {
     };
     if (window.renderStripeCardPanel) window.renderStripeCardPanel(window.activeBookingStripeState);
 
-    setMulti('email-confirm-btn', s.emailConfirm ? 1 : 0, ['CONFIRM: --', 'CONFIRM: SENT'], ['text-slate-400', 'bg-blue-100 text-blue-700 border-blue-400']);
+    window.activeBookingConfirmationState = isN ? null : {
+        id: s.id,
+        sentAt: s.confirmationSentAt || null,
+        sentTo: s.confirmationSentTo || '',
+        sentFrom: s.confirmationSentFrom || ''
+    };
+    const emailSentStatusEl = $('email-sent-status');
+    if (emailSentStatusEl) {
+        if (!isN && s.confirmationSentAt) {
+            const sentDate = new Date(s.confirmationSentAt);
+            const sentTimeStr = isNaN(sentDate.getTime())
+                ? String(s.confirmationSentAt).slice(0, 10)
+                : sentDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' ' + sentDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+            emailSentStatusEl.textContent = `Sent ${sentTimeStr}`;
+            emailSentStatusEl.className = 'text-[9px] font-black text-emerald-700 truncate';
+            emailSentStatusEl.title = `Sent to ${s.confirmationSentTo || s.email || ''} from ${s.confirmationSentFrom || ''}`;
+        } else {
+            emailSentStatusEl.textContent = '';
+            emailSentStatusEl.className = 'text-[9px] font-bold text-slate-400 truncate';
+            emailSentStatusEl.title = '';
+        }
+    }
+
+    const emailConfState = (s.emailConfirm === 2 || s.emailConfirm === 'not_fmp') ? 2 : (s.emailConfirm ? 1 : 0);
+    setMulti('email-confirm-btn', emailConfState, ['CONFIRM: --', 'SENT: FMP', 'SENT: NOT FMP'], ['text-slate-400 border-slate-300', 'bg-blue-100 text-blue-700 border-blue-400', 'bg-slate-200 text-slate-700 border-slate-400']);
     setMulti('email-prepost-btn', !s.emailPrePost ? 0 : (s.emailPrePost === 'sent' ? 1 : 2), ['PRE/POST: --', 'PRE/POST: SENT', 'PRE/POST: CONF'], ['text-slate-400', 'bg-red-100 text-red-700 border-red-400', 'bg-green-100 text-green-700 border-green-400']);
     setMulti('email-special-btn', s.emailSpecial ? 1 : 0, ['SPECIAL: --', 'SPECIAL: SENT'], ['text-slate-400', 'bg-yellow-100 text-yellow-700 border-yellow-400']);
     setMulti('refund-btn', s.refundability === 'non-ref' ? 1 : (s.refundability === 'ref' ? 2 : 0), ['REFUNDABILITY: ?', 'NON-REFUNDABLE', 'REFUNDABLE'], ['text-slate-400', 'bg-red-100 text-red-700 border-red-400', 'bg-green-100 text-green-700 border-green-400']);
@@ -709,11 +950,24 @@ export const openGuestModal = (s = {}) => {
         modal.style.display = 'flex';
     }
     if (window.lucide) window.lucide.createIcons();
+
+    if (isN && ((Array.isArray(window._clearedConflictRooms) && window._clearedConflictRooms.length > 0) || s._unassignedRoomsWarning)) {
+        const cleared = window._clearedConflictRooms || [];
+        window._clearedConflictRooms = [];
+        const msg = cleared.length > 0
+            ? `Room ${cleared.join(', ')} is already occupied during ${s.checkIn} → ${s.checkOut} and was cleared to Unassigned.`
+            : `All rooms matching "${s.bookedType || 'this room type'}" are occupied during ${s.checkIn} → ${s.checkOut}. Assigned to Unassigned Tray — please choose another room or use Swap.`;
+        if (showToast) showToast("Room Conflict Avoided", msg, 'error');
+    }
+
+    captureGuestModalBaseline();
 };
 
 export const editStaff = id => {
     const s = getStaff().find(x => x.id === id);
-    if (s) openGuestModal(s);
+    if (!s) return;
+    if (isGuestModalOpen() && $('guest-id')?.value === id) return;
+    guardUnsavedGuestChanges(() => openGuestModal(s));
 };
 
 export const quickAdd = (r, d) => {
@@ -743,6 +997,191 @@ export const quickAdd = (r, d) => {
     if ($('booking-date')) $('booking-date').value = getLocalYMD(new Date());
     updateAvailableRooms();
     if (window.calcExtension) window.calcExtension();
+    captureGuestModalBaseline();
+};
+
+const addDaysYMD = (ymd, delta) => {
+    const dt = new Date(ymd + "T12:00:00Z");
+    dt.setUTCDate(dt.getUTCDate() + delta);
+    return dt.toISOString().split('T')[0];
+};
+
+export const handleCalendarEmptyCellClick = (rId, dateStr) => {
+    if (!dateStr) return;
+    if (!isGuestModalOpen()) {
+        quickAdd(rId, new Date(dateStr + "T12:00:00Z"));
+        return;
+    }
+
+    const nextDayStr = addDaysYMD(dateStr, 1);
+    if (!rId) {
+        guardUnsavedGuestChanges(() => quickAdd("", new Date(dateStr + "T12:00:00Z")));
+        return;
+    }
+
+    const hotelRooms = getHotelRooms();
+    const rDisp = getRoomDisplayName(rId, hotelRooms) || rId;
+    const cI = $('check-in')?.value || '';
+    const cO = $('check-out')?.value || '';
+    const cId = $('guest-id')?.value || null;
+    const curStat = $('guest-status-hidden')?.value || 'future';
+    const needsRowCollisionCheck = isCalendarRowBooking(curStat, true);
+    const curSelects = Array.from($$('.assigned-room-select') || []);
+    const assignedRooms = curSelects.map(s => s.value).filter(Boolean);
+    const alreadyHasRoom = assignedRooms.some(r => matchesRoom(r, rId, hotelRooms));
+    const inCurrentDates = Boolean(cI && cO && dateStr >= cI && dateStr < cO);
+
+    const checkCollisions = (roomsToCheck, fromYmd, toYmd) => {
+        if (!needsRowCollisionCheck || !fromYmd || !toYmd || fromYmd >= toYmd || roomsToCheck.length === 0) return [];
+        return findRoomCollisions({
+            bookingId: cId,
+            propertyId: getPropId(),
+            checkIn: fromYmd,
+            checkOut: toYmd,
+            roomIds: roomsToCheck,
+            includeCheckedOut: true,
+            bookings: getStaff(),
+            hotelRooms
+        });
+    };
+
+    const assignRoomIntoModal = targetRoomId => {
+        const canonicalId = resolveCanonicalRoomId(targetRoomId, hotelRooms) || targetRoomId;
+        const emptySelect = curSelects.find(s => !s.value);
+        if (emptySelect) {
+            emptySelect.value = canonicalId;
+            emptySelect.dataset.prevValue = canonicalId;
+            updateAvailableRooms();
+        } else {
+            addRoomSelect(canonicalId, false);
+        }
+    };
+
+    const applyDatesToModal = (newIn, newOut) => {
+        if ($('check-in')) $('check-in').value = newIn;
+        if ($('check-out')) $('check-out').value = newOut;
+        updateNightsDisplay();
+        updateAvailableRooms();
+        if (window.calcExtension) window.calcExtension();
+    };
+
+    if (alreadyHasRoom && inCurrentDates) {
+        showToast("Already Assigned", `${rDisp} is already on this booking for ${dateStr}.`);
+        return;
+    }
+
+    if (alreadyHasRoom && !inCurrentDates) {
+        const targetIn = (cI && dateStr < cI) ? dateStr : (cI || dateStr);
+        const targetOut = (cO && nextDayStr > cO) ? nextDayStr : (cO || nextDayStr);
+        const isAdjacent = dateStr === cO || nextDayStr === cI;
+        const collisions = checkCollisions(assignedRooms, targetIn, targetOut);
+
+        if (isAdjacent) {
+            if (collisions.length > 0) {
+                const first = collisions[0];
+                customAlert(
+                    "Room Occupied",
+                    `Cannot extend ${rDisp} to ${targetIn} → ${targetOut}.\n\n${first.conflictGuest} already occupies Room ${first.roomDisplay} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).`
+                );
+                return;
+            }
+            applyDatesToModal(targetIn, targetOut);
+            showToast("Dates Extended", `${rDisp} updated to ${targetIn} → ${targetOut}.`);
+            return;
+        }
+
+        customChoiceDialog({
+            title: "Update Booking Dates or Start New?",
+            message: collisions.length === 0
+                ? `${rDisp} is already on this booking (${cI} → ${cO}). Extend dates to ${targetIn} → ${targetOut}, or start a new booking on ${dateStr}?`
+                : `Extending ${rDisp} to ${targetIn} → ${targetOut} conflicts with ${collisions[0].conflictGuest} (${collisions[0].conflictingBooking.checkIn} → ${collisions[0].conflictingBooking.checkOut}).\n\nStart a new booking on ${dateStr}?`,
+            primaryLabel: collisions.length === 0 ? `Extend (${targetIn} → ${targetOut})` : `New Booking (${dateStr})`,
+            secondaryLabel: collisions.length === 0 ? `New Booking (${dateStr})` : '',
+            primaryTone: "indigo",
+            secondaryTone: "slate",
+            onPrimary: () => {
+                if (collisions.length === 0) {
+                    applyDatesToModal(targetIn, targetOut);
+                    showToast("Dates Extended", `Updated dates to ${targetIn} → ${targetOut}.`);
+                } else {
+                    guardUnsavedGuestChanges(() => quickAdd(rId, new Date(dateStr + "T12:00:00Z")));
+                }
+            },
+            onSecondary: collisions.length === 0
+                ? () => guardUnsavedGuestChanges(() => quickAdd(rId, new Date(dateStr + "T12:00:00Z")))
+                : null
+        });
+        return;
+    }
+
+    // Adding a different bed (or first bed when currently unassigned)
+    if (!cI || !cO || inCurrentDates) {
+        const useIn = cI || dateStr;
+        const useOut = cO || nextDayStr;
+        const collisions = checkCollisions([rId], useIn, useOut);
+        if (collisions.length > 0) {
+            const first = collisions[0];
+            customAlert(
+                "Room Occupied",
+                `Room ${rDisp} is already occupied during ${useIn} → ${useOut} by ${first.conflictGuest} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).\n\nPlease pick an open room or use Swap (↔).`
+            );
+            return;
+        }
+        if (!cI || !cO) applyDatesToModal(useIn, useOut);
+        assignRoomIntoModal(rId);
+        showToast("Bed Added", `Added ${rDisp} (${useIn} → ${useOut}) to current booking.`);
+        return;
+    }
+
+    // Different bed clicked on a date outside [cI, cO)
+    const expIn = dateStr < cI ? dateStr : cI;
+    const expOut = nextDayStr > cO ? nextDayStr : cO;
+    const curDatesCollisions = checkCollisions([rId], cI, cO);
+    const expDatesCollisions = checkCollisions([...assignedRooms, rId], expIn, expOut);
+    const canAddAndExtend = expDatesCollisions.length === 0;
+    const canAddForCurrentDates = curDatesCollisions.length === 0;
+
+    if (canAddAndExtend) {
+        customChoiceDialog({
+            title: "Add Square to Current Booking?",
+            message: `Add ${rDisp} and expand dates to ${expIn} → ${expOut}, or start a new booking for ${rDisp} on ${dateStr}?`,
+            primaryLabel: `Add & Extend (${expIn} → ${expOut})`,
+            secondaryLabel: `New Booking (${dateStr})`,
+            primaryTone: "indigo",
+            secondaryTone: "slate",
+            onPrimary: () => {
+                applyDatesToModal(expIn, expOut);
+                assignRoomIntoModal(rId);
+                showToast("Bed & Dates Added", `Added ${rDisp} (${expIn} → ${expOut}).`);
+            },
+            onSecondary: () => guardUnsavedGuestChanges(() => quickAdd(rId, new Date(dateStr + "T12:00:00Z")))
+        });
+    } else if (canAddForCurrentDates) {
+        customChoiceDialog({
+            title: "Add Bed or Start New Booking?",
+            message: `Extending to ${expIn} → ${expOut} hits an occupied bed (${expDatesCollisions[0].roomDisplay}), but ${rDisp} is open for ${cI} → ${cO}.\n\nAdd ${rDisp} for ${cI} → ${cO} or start a new booking on ${dateStr}?`,
+            primaryLabel: `Add ${rDisp} (${cI} → ${cO})`,
+            secondaryLabel: `New Booking (${dateStr})`,
+            primaryTone: "indigo",
+            secondaryTone: "slate",
+            onPrimary: () => {
+                assignRoomIntoModal(rId);
+                showToast("Bed Added", `Added ${rDisp} (${cI} → ${cO}) to current booking.`);
+            },
+            onSecondary: () => guardUnsavedGuestChanges(() => quickAdd(rId, new Date(dateStr + "T12:00:00Z")))
+        });
+    } else {
+        const singleNightCollisions = checkCollisions([rId], dateStr, nextDayStr);
+        if (singleNightCollisions.length > 0) {
+            const first = singleNightCollisions[0];
+            customAlert(
+                "Room Occupied",
+                `Room ${rDisp} is already occupied on ${dateStr} by ${first.conflictGuest} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).`
+            );
+            return;
+        }
+        guardUnsavedGuestChanges(() => quickAdd(rId, new Date(dateStr + "T12:00:00Z")));
+    }
 };
 
 // --------------------------------------------------------------------------
@@ -776,4 +1215,8 @@ window.renderItineraryStripe = renderItineraryStripe;
 window.openGuestModal = openGuestModal;
 window.editStaff = editStaff;
 window.quickAdd = quickAdd;
+window.handleCalendarEmptyCellClick = handleCalendarEmptyCellClick;
+window.captureGuestModalBaseline = captureGuestModalBaseline;
+window.hasUnsavedGuestModalChanges = hasUnsavedGuestModalChanges;
+window.guardUnsavedGuestChanges = guardUnsavedGuestChanges;
 window.updateVolSyncButtonVisibility = updateVolSyncButtonVisibility;

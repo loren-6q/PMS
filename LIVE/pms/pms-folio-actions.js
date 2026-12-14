@@ -7,8 +7,8 @@ import { db, appId } from '../core/config.js';
 import { doc, setDoc, updateDoc, deleteDoc, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { parseYMD, getLocalYMD } from '../core/dates.js';
 import { toCanonicalPropId, resolveHotelRoom, resolveCanonicalRoomId, getRoomDisplayName } from '../core/properties.js';
-import { isOccupyingBooking, getStatusObj } from '../core/occupancy.js';
-import { customAlert, showToast } from '../core/ui-dialogs.js';
+import { isOccupyingBooking, isCalendarRowBooking, getStatusObj, findRoomCollisions, getBookingRoomList, datesOverlap } from '../core/occupancy.js';
+import { customAlert, customChoiceDialog, showToast } from '../core/ui-dialogs.js';
 
 // --- DOM Selector Helpers ---
 const $ = id => document.getElementById(id);
@@ -27,11 +27,7 @@ const escSwapHtml = str => String(str || '')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const NON_CALENDAR_ROOM_STATUSES = new Set([
-    'unconfirmed', 'charged', 'to-charge', 'tocharge', 'no-show', 'noshow', 'vol', 'cancelled'
-]);
-
-const isCalendarRoomBooking = status => !NON_CALENDAR_ROOM_STATUSES.has(String(status || '').trim().toLowerCase());
+const isCalendarRoomBooking = status => isCalendarRowBooking(status, true);
 
 const normSwapRoom = r => {
     if (!r) return '';
@@ -127,7 +123,7 @@ const getRoomCategory = roomId => {
 // 1. RESERVATION PERSISTENCE (SAVE / DELETE / DUPLICATE)
 // --------------------------------------------------------------------------
 
-export const saveBooking = async (keepOpen = false) => {
+export const saveBooking = async (keepOpen = false, afterSave = null) => {
     if (window.currentUserRole === 'staff') return;
     const sB = $('save-booking-btn') || $('save-guest-btn') || $('save-btn');
     if (sB?.disabled) return;
@@ -144,7 +140,6 @@ export const saveBooking = async (keepOpen = false) => {
 
         const idI = $('guest-id');
         const id = idI?.value || Math.random().toString(36).substr(2, 9);
-        if (idI) idI.value = id;
 
         const bId = $('booking-id')?.value.trim() || '';
         const curProp = getPropId();
@@ -158,9 +153,6 @@ export const saveBooking = async (keepOpen = false) => {
         const lastNameVal = $('last-name')?.value.trim().toUpperCase() || '';
         const rawLinkCode = $('link-code')?.value.trim().toUpperCase() || '';
         const linkCodeVal = rawLinkCode || ((rL.length > 1 || assignedRooms.length > 1) ? (lastNameVal || bId.toUpperCase() || id.toUpperCase()) : '');
-        if (linkCodeVal && $('link-code') && !$('link-code').value) {
-            $('link-code').value = linkCodeVal;
-        }
 
         if (bId) {
             const dupe = getStaff().find(s => {
@@ -194,29 +186,68 @@ export const saveBooking = async (keepOpen = false) => {
             seenAssigned.add(norm);
         }
 
-        if (assignedRooms.length > 0 && isOccupyingBooking(stat, true)) {
-            const occupiedNow = window.getOccupiedRooms ? window.getOccupiedRooms(cI, cO, id) : new Set();
-            for (const r of assignedRooms) {
-                const isOccupied = window.isRoomOccupied
-                    ? window.isRoomOccupied(r, occupiedNow)
-                    : occupiedNow.has(String(r).trim().toUpperCase());
-                if (isOccupied) {
-                    const rNorm = normSwapRoom(r);
-                    const conflict = getStaff().find(s => {
-                        if (s.id === id || toCanonicalPropId(s.property) !== curProp) return false;
-                        const sRooms = getRooms(s);
-                        if (!isOccupyingBooking(s.status, sRooms.some(Boolean))) return false;
-                        if (parseYMD(cI) >= parseYMD(s.checkOut) || parseYMD(cO) <= parseYMD(s.checkIn)) return false;
-                        return sRooms.some(rm => normSwapRoom(rm) === rNorm);
-                    });
-                    if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
-                    if (window.lucide) window.lucide.createIcons();
-                    return customAlert("Room Overlap", `Room ${getRoomDisplayName(r, hotelRooms) || r} is already assigned to ${conflict?.firstName || ''} ${conflict?.lastName || 'another guest'} during these dates.`);
-                }
+        if (assignedRooms.length > 0 && isCalendarRowBooking(stat, true)) {
+            const collisions = findRoomCollisions({
+                bookingId: id,
+                propertyId: curProp,
+                checkIn: cI,
+                checkOut: cO,
+                roomIds: assignedRooms,
+                includeCheckedOut: true,
+                bookings: getStaff(),
+                hotelRooms
+            });
+            if (collisions.length > 0) {
+                const first = collisions[0];
+                if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
+                if (window.lucide) window.lucide.createIcons();
+                return customAlert(
+                    "Room Overlap",
+                    `Room ${first.roomDisplay} is already occupied by ${first.conflictGuest} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}) during these dates.`
+                );
             }
         }
 
         const ext = getStaff().find(s => s.id === id);
+        const currentPax = parseInt($('pax-count')?.value, 10) || 1;
+        const prevRoomCount = ext ? getRooms(ext).filter(Boolean).length : 0;
+        const prevPax = ext ? (parseInt(ext.pax, 10) || 1) : 1;
+        const shouldPromptPax = assignedRooms.length > 1
+            && assignedRooms.length > currentPax
+            && !window._paxBedMismatchDismissed
+            && (!ext || assignedRooms.length !== prevRoomCount || currentPax !== prevPax);
+
+        if (shouldPromptPax) {
+            if (sB) { sB.disabled = false; sB.innerHTML = '<i data-lucide="check" size="14"></i> <span>SAVE</span>'; }
+            if (window.lucide) window.lucide.createIcons();
+            customChoiceDialog({
+                title: "Guest Count (PAX) Mismatch",
+                message: `You assigned ${assignedRooms.length} beds/rooms for ${currentPax} guest${currentPax === 1 ? '' : 's'} (PAX).\n\nUpdate PAX to ${assignedRooms.length} to match the assigned beds, or keep ${currentPax} PAX?`,
+                primaryLabel: `Update PAX to ${assignedRooms.length}`,
+                secondaryLabel: `Keep ${currentPax} PAX`,
+                cancelLabel: "Cancel",
+                primaryTone: "indigo",
+                secondaryTone: "slate",
+                onPrimary: () => {
+                    if ($('pax-count')) $('pax-count').value = assignedRooms.length;
+                    if (window.calcFinancials) window.calcFinancials();
+                    if (window.calcExtension) window.calcExtension();
+                    window._paxBedMismatchDismissed = true;
+                    saveBooking(keepOpen, afterSave);
+                },
+                onSecondary: () => {
+                    window._paxBedMismatchDismissed = true;
+                    saveBooking(keepOpen, afterSave);
+                }
+            });
+            return;
+        }
+
+        if (idI && !idI.value) idI.value = id;
+        if (linkCodeVal && $('link-code') && !$('link-code').value) {
+            $('link-code').value = linkCodeVal;
+        }
+
         const now = new Date().toISOString();
         const userEmail = (window.currentUserEmail || 'admin').toUpperCase();
 
@@ -253,6 +284,10 @@ export const saveBooking = async (keepOpen = false) => {
             })),
             extraCharges: window.activeExtraCharges || [],
             emailConfirm: parseInt($('email-confirm-btn')?.dataset?.state || 0, 10),
+            confirmationSentAt: (window.activeBookingConfirmationState?.id === id ? window.activeBookingConfirmationState.sentAt : null) || ext?.confirmationSentAt || null,
+            confirmationSentTo: (window.activeBookingConfirmationState?.id === id ? window.activeBookingConfirmationState.sentTo : '') || ext?.confirmationSentTo || '',
+            confirmationSentFrom: (window.activeBookingConfirmationState?.id === id ? window.activeBookingConfirmationState.sentFrom : '') || ext?.confirmationSentFrom || '',
+            lastEmailTemplateName: (window.activeBookingConfirmationState?.id === id ? window.activeBookingConfirmationState.templateName : '') || ext?.lastEmailTemplateName || '',
             emailPrePost: parseInt($('email-prepost-btn')?.dataset?.state || 0, 10) > 0 ? (parseInt($('email-prepost-btn')?.dataset?.state, 10) === 1 ? 'sent' : 'confirmed') : false,
             emailSpecial: parseInt($('email-special-btn')?.dataset?.state || 0, 10) === 1,
             refundability: refundabilityVal,
@@ -301,7 +336,15 @@ export const saveBooking = async (keepOpen = false) => {
         const latestOut = ext?.checkOut && ext.checkOut > cO ? ext.checkOut : cO;
 
         if (window.triggerAutoSync) window.triggerAutoSync(earliestIn, latestOut, bookingRoomTypes, ent);
-        if (!keepOpen && window.closeGuestModal) window.closeGuestModal();
+        window._paxBedMismatchDismissed = false;
+        if (typeof afterSave === 'function') {
+            if (window.closeGuestModal) window.closeGuestModal(true);
+            afterSave(ent);
+        } else if (!keepOpen && window.closeGuestModal) {
+            window.closeGuestModal(true);
+        } else if (keepOpen && window.captureGuestModalBaseline) {
+            window.captureGuestModalBaseline();
+        }
     } catch (err) {
         console.error("Save Error:", err);
         customAlert("Save Error", "Save encountered an error. Please verify your connection.\n\n" + err.message);
@@ -329,7 +372,7 @@ export const requestDelete = () => {
                     const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
                     window.triggerAutoSync(s.checkIn, s.checkOut, types, null, id);
                 }
-                if (window.closeGuestModal) window.closeGuestModal();
+                if (window.closeGuestModal) window.closeGuestModal(true);
                 if (window.showToast) window.showToast("Deleted", `Booking ${s?.bookId || id} removed.`);
             } catch (err) {
                 console.error("Delete Error:", err);
@@ -441,7 +484,7 @@ export const confirmSplit = async () => {
     const newLegId = Math.random().toString(36).substr(2, 9);
     const curProp = getPropId();
 
-    const occForSplit = window.getOccupiedRooms ? window.getOccupiedRooms(splitDate, s.checkOut, id) : new Set();
+    const occForSplit = window.getOccupiedRooms ? window.getOccupiedRooms(splitDate, s.checkOut, id, true) : new Set();
     const hotelRooms = getHotelRooms();
     let leg2Room = chosenRoom ? (resolveCanonicalRoomId(chosenRoom, hotelRooms) || chosenRoom) : '';
     if (!leg2Room) {
@@ -466,7 +509,19 @@ export const confirmSplit = async () => {
         createdAt: new Date().toISOString()
     };
 
-    const isChosenOccupied = Boolean(
+    const leg2Collisions = leg2Room && isCalendarRowBooking(s.status, true)
+        ? findRoomCollisions({
+            bookingId: id,
+            propertyId: curProp,
+            checkIn: splitDate,
+            checkOut: s.checkOut,
+            roomIds: [leg2Room],
+            includeCheckedOut: true,
+            bookings: getStaff(),
+            hotelRooms
+        })
+        : [];
+    const isChosenOccupied = leg2Collisions.length > 0 || Boolean(
         chosenRoom && (window.isRoomOccupied
             ? window.isRoomOccupied(leg2Room, occForSplit)
             : Array.from(occForSplit).some(rId => String(rId).toUpperCase() === String(leg2Room).toUpperCase()))
@@ -510,7 +565,7 @@ export const confirmSplit = async () => {
         }
 
         if (window.closeModal) window.closeModal('split-modal');
-        if (window.closeGuestModal) window.closeGuestModal();
+        if (window.closeGuestModal) window.closeGuestModal(true);
         const leg2Label = leg2Room ? (getRoomDisplayName(leg2Room, hotelRooms) || leg2Room) : 'Same';
         customAlert("Split Complete", `Booking split successfully!\n\nLeg 1: ${s.checkIn} → ${splitDate}\nLeg 2: ${splitDate} → ${s.checkOut} (Room: ${leg2Label})\n\nLinked with code: ${linkCode}`);
     } catch (err) {
@@ -736,6 +791,114 @@ export const selectMergeSameRoomChain = () => {
     recalcMergeSelection();
 };
 
+export function evaluateMergePlan(
+    primary,
+    chosen,
+    allBookings = getStaff(),
+    hotelRooms = getHotelRooms(),
+    propertyId = getPropId()
+) {
+    const allStays = [primary, ...(chosen || [])].filter(Boolean);
+    if (allStays.length === 0) {
+        return {
+            allStays: [], gaps: [], earliestIn: '', latestOut: '', totalCombined: 0, combinedNet: 0,
+            resolvedStatus: 'future', primaryRooms: [], targetRooms: [], diffRooms: [],
+            isConcurrentMultiBed: false, collisions: []
+        };
+    }
+
+    const sorted = [...allStays].sort((a, b) => String(a.checkIn || '').localeCompare(String(b.checkIn || '')));
+    const gaps = [];
+    let runningMaxOut = sorted[0].checkOut || '';
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i].checkIn > runningMaxOut) {
+            const gapNights = Math.round((parseYMD(sorted[i].checkIn) - parseYMD(runningMaxOut)) / 86400000);
+            gaps.push(`${runningMaxOut} → ${sorted[i].checkIn} (${gapNights}d gap)`);
+        }
+        if (sorted[i].checkOut > runningMaxOut) runningMaxOut = sorted[i].checkOut;
+    }
+
+    const earliestIn = allStays.reduce((min, b) => (b.checkIn < min ? b.checkIn : min), primary.checkIn);
+    const latestOut = allStays.reduce((max, b) => (b.checkOut > max ? b.checkOut : max), primary.checkOut);
+    const totalCombined = Number(allStays.reduce((sum, b) => sum + (Number(b.totalPrice) || 0), 0).toFixed(2));
+    const combinedNet = Number(allStays.reduce((sum, b) => sum + (Number(b.netPrice) || 0), 0).toFixed(2));
+
+    const anyHere = allStays.some(b => String(b.status || '').trim().toLowerCase() === 'here');
+    const primaryStLower = String(primary.status || '').trim().toLowerCase();
+    const resolvedStatus = (anyHere && ['left', 'early out', 'future', 'new'].includes(primaryStLower)) ? 'here' : primary.status;
+
+    const dedupeRooms = list => {
+        const out = [];
+        const seen = new Set();
+        for (const r of (list || [])) {
+            const raw = String(r || '').trim();
+            if (!raw) continue;
+            const resolved = resolveCanonicalRoomId(raw, hotelRooms) || raw;
+            const norm = normSwapRoom(resolved);
+            if (!norm || seen.has(norm)) continue;
+            seen.add(norm);
+            out.push(resolved);
+        }
+        return out;
+    };
+
+    const primaryRooms = dedupeRooms(getRooms(primary));
+    const primaryNorms = new Set(primaryRooms.map(normSwapRoom));
+    const allUniqueRooms = dedupeRooms(allStays.flatMap(b => getRooms(b)));
+
+    const diffRooms = (chosen || []).filter(b => {
+        const br = dedupeRooms(getRooms(b)).map(normSwapRoom);
+        if (br.length === 0) return false;
+        return primaryNorms.size === 0 || br.some(r => !primaryNorms.has(r));
+    });
+
+    let isConcurrentMultiBed = false;
+    for (let i = 0; i < allStays.length && !isConcurrentMultiBed; i++) {
+        for (let j = i + 1; j < allStays.length; j++) {
+            const a = allStays[i], b = allStays[j];
+            if (!datesOverlap(a.checkIn, a.checkOut, b.checkIn, b.checkOut)) continue;
+            const rA = dedupeRooms(getRooms(a)).map(normSwapRoom);
+            const rB = dedupeRooms(getRooms(b)).map(normSwapRoom);
+            if (rA.length > 0 && rB.length > 0 && (rA.some(x => !rB.includes(x)) || rB.some(x => !rA.includes(x)))) {
+                isConcurrentMultiBed = true;
+                break;
+            }
+        }
+    }
+
+    const targetRooms = isConcurrentMultiBed
+        ? allUniqueRooms
+        : (primaryRooms.length > 0 ? primaryRooms : allUniqueRooms);
+
+    const collisions = (targetRooms.length > 0 && isCalendarRowBooking(resolvedStatus, true))
+        ? findRoomCollisions({
+            excludeIds: allStays.map(b => b.id),
+            propertyId,
+            checkIn: earliestIn,
+            checkOut: latestOut,
+            roomIds: targetRooms,
+            includeCheckedOut: true,
+            bookings: allBookings,
+            hotelRooms
+        })
+        : [];
+
+    return {
+        allStays,
+        gaps,
+        earliestIn,
+        latestOut,
+        totalCombined,
+        combinedNet,
+        resolvedStatus,
+        primaryRooms,
+        targetRooms,
+        diffRooms,
+        isConcurrentMultiBed,
+        collisions
+    };
+}
+
 export const recalcMergeSelection = () => {
     if (!mergeState) return;
     const checks = Array.from($$('.merge-cand-check') || []);
@@ -750,54 +913,59 @@ export const recalcMergeSelection = () => {
         .filter(c => mergeState.selectedIds.has(c.booking.id))
         .map(c => c.booking);
 
-    if (confirmBtn) {
-        confirmBtn.disabled = chosen.length === 0;
-        confirmBtn.innerText = chosen.length > 0 ? `Merge (${chosen.length + 1} stays)` : 'Merge Selected';
-    }
-
-    if (!warnBox) return;
     if (chosen.length === 0) {
-        warnBox.className = 'hidden';
-        warnBox.innerHTML = '';
+        if (confirmBtn) {
+            confirmBtn.disabled = true;
+            confirmBtn.innerText = 'Merge Selected';
+        }
+        if (warnBox) {
+            warnBox.className = 'hidden';
+            warnBox.innerHTML = '';
+        }
         return;
     }
 
-    const group = [primary, ...chosen].sort((a, b) => String(a.checkIn || '').localeCompare(String(b.checkIn || '')));
-    const gaps = [];
-    let runningMaxOut = group[0].checkOut;
-    for (let i = 1; i < group.length; i++) {
-        if (group[i].checkIn > runningMaxOut) {
-            const gapNights = Math.round((parseYMD(group[i].checkIn) - parseYMD(runningMaxOut)) / 86400000);
-            gaps.push(`${runningMaxOut} → ${group[i].checkIn} (${gapNights}d gap)`);
-        }
-        if (group[i].checkOut > runningMaxOut) runningMaxOut = group[i].checkOut;
+    const hotelRooms = getHotelRooms();
+    const plan = evaluateMergePlan(primary, chosen, getStaff(), hotelRooms, getPropId());
+    const targetRoomLabels = plan.targetRooms.map(r => getRoomDisplayName(r, hotelRooms) || r).join(', ') || 'Unassigned';
+
+    if (confirmBtn) {
+        confirmBtn.disabled = plan.collisions.length > 0;
+        confirmBtn.innerText = `Merge (${chosen.length + 1} stays)`;
     }
 
-    const earliestIn = group.reduce((min, b) => (b.checkIn < min ? b.checkIn : min), primary.checkIn);
-    const latestOut = group.reduce((max, b) => (b.checkOut > max ? b.checkOut : max), primary.checkOut);
-    const totalCombined = group.reduce((sum, b) => sum + (Number(b.totalPrice) || 0), 0);
-    const primaryRoomsNorm = getRooms(primary).map(normSwapRoom).filter(Boolean);
-    const diffRooms = chosen.filter(b => {
-        const br = getRooms(b).map(normSwapRoom).filter(Boolean);
-        return !(primaryRoomsNorm.length > 0 && primaryRoomsNorm.some(r => br.includes(r)));
-    });
+    if (!warnBox) return;
 
-    if (gaps.length > 0) {
+    if (plan.collisions.length > 0) {
+        const first = plan.collisions[0];
+        warnBox.className = 'bg-rose-50 border-2 border-rose-500 rounded-lg p-2 text-[10.5px] font-bold text-rose-900 space-y-1';
+        warnBox.innerHTML = `
+            <div class="font-black uppercase text-rose-700">⛔ Room Collision Blocked</div>
+            <div>Merging into <strong>${escSwapHtml(targetRoomLabels)}</strong> (${plan.earliestIn} → ${plan.latestOut}) overlaps <strong>${escSwapHtml(first.conflictGuest)}</strong> in <strong>${escSwapHtml(first.roomDisplay)}</strong> (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).</div>
+            <div class="text-[10px] text-rose-800">Use Swap (↔) to free the bed, or link these stays with a Link Code instead of merging.</div>
+        `;
+    } else if (plan.gaps.length > 0) {
         warnBox.className = 'bg-rose-50 border-2 border-rose-400 rounded-lg p-2 text-[10.5px] font-bold text-rose-900 space-y-1';
         warnBox.innerHTML = `
             <div class="font-black uppercase text-rose-700">⚠️ Date Gap Warning</div>
-            <div>Merging non-consecutive stays leaves unmerged nights in between: <strong>${escSwapHtml(gaps.join(', '))}</strong>. Select the intermediate bookings too if this stay is consecutive.</div>
-            <div class="text-[10px] text-slate-700">Result: ${earliestIn} → ${latestOut} • Total: ฿${totalCombined.toLocaleString()}</div>
+            <div>Merging non-consecutive stays leaves unmerged nights in between: <strong>${escSwapHtml(plan.gaps.join(', '))}</strong>. Select the intermediate bookings too if this stay is consecutive.</div>
+            <div class="text-[10px] text-slate-700">Result: ${plan.earliestIn} → ${plan.latestOut} • Rooms: ${escSwapHtml(targetRoomLabels)} • Total: ฿${plan.totalCombined.toLocaleString()}</div>
         `;
-    } else if (diffRooms.length > 0) {
+    } else if (plan.isConcurrentMultiBed) {
+        warnBox.className = 'bg-indigo-50 border border-indigo-300 rounded-lg p-2 text-[10.5px] font-bold text-indigo-900 space-y-1';
+        warnBox.innerHTML = `
+            <div class="font-black uppercase text-indigo-800">Multi-Bed Group Merge</div>
+            <div>Preserves all ${plan.targetRooms.length} assigned rooms (<strong>${escSwapHtml(targetRoomLabels)}</strong>) across <strong>${plan.earliestIn} → ${plan.latestOut}</strong> • Combined Total: <strong>฿${plan.totalCombined.toLocaleString()}</strong></div>
+        `;
+    } else if (plan.diffRooms.length > 0) {
         warnBox.className = 'bg-amber-50 border border-amber-300 rounded-lg p-2 text-[10.5px] font-bold text-amber-900 space-y-1';
         warnBox.innerHTML = `
             <div class="font-black uppercase text-amber-800">Different Room Selected</div>
-            <div>Selected stays span different rooms. Combined stay (${earliestIn} → ${latestOut}, ฿${totalCombined.toLocaleString()}) will remain in <strong>${escSwapHtml(getRooms(primary).join(', ') || 'Primary Room')}</strong>.</div>
+            <div>Selected stays span different rooms. Combined stay (${plan.earliestIn} → ${plan.latestOut}, ฿${plan.totalCombined.toLocaleString()}) will consolidate into <strong>${escSwapHtml(targetRoomLabels)}</strong>. (If the guest switched rooms mid-stay, use Link Code instead.)</div>
         `;
     } else {
         warnBox.className = 'bg-emerald-50 border border-emerald-200 rounded-lg p-2 text-[10.5px] font-bold text-emerald-800';
-        warnBox.innerHTML = `Ready: Consolidates ${group.length} stays into <strong>${earliestIn} → ${latestOut}</strong> • Combined Total: <strong>฿${totalCombined.toLocaleString()}</strong>`;
+        warnBox.innerHTML = `Ready: Consolidates ${plan.allStays.length} stays into <strong>${plan.earliestIn} → ${plan.latestOut}</strong> • Room: <strong>${escSwapHtml(targetRoomLabels)}</strong> • Combined Total: <strong>฿${plan.totalCombined.toLocaleString()}</strong>`;
     }
 };
 
@@ -862,18 +1030,26 @@ export const confirmMerge = async () => {
     const allStays = [primary, ...absorbedList];
     const combinedPayments = allStays.flatMap(b => Array.isArray(b.payments) ? b.payments : []);
     const combinedCharges = allStays.flatMap(b => Array.isArray(b.extraCharges) ? b.extraCharges : []);
-    const combinedTotal = Number(allStays.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0).toFixed(2));
-    const combinedNet = Number(allStays.reduce((s, b) => s + (Number(b.netPrice) || 0), 0).toFixed(2));
+    const hotelRooms = getHotelRooms();
+    const plan = evaluateMergePlan(primary, absorbedList, getStaff(), hotelRooms, getPropId());
+    const {
+        earliestIn,
+        latestOut,
+        totalCombined: combinedTotal,
+        combinedNet,
+        resolvedStatus,
+        targetRooms,
+        collisions: mergeCollisions
+    } = plan;
 
-    const earliestIn = allStays.reduce((min, b) => (b.checkIn < min ? b.checkIn : min), primary.checkIn);
-    const latestOut = allStays.reduce((max, b) => (b.checkOut > max ? b.checkOut : max), primary.checkOut);
-
-    const anyHere = allStays.some(b => String(b.status || '').trim().toLowerCase() === 'here');
-    const primaryStLower = String(primary.status || '').trim().toLowerCase();
-    const resolvedStatus = (anyHere && ['left', 'early out', 'future', 'new'].includes(primaryStLower)) ? 'here' : primary.status;
-
-    const primaryRooms = getRooms(primary).filter(Boolean);
-    const fallbackRooms = primaryRooms.length > 0 ? primaryRooms : (absorbedList.map(b => getRooms(b).filter(Boolean)).find(r => r.length > 0) || []);
+    if (mergeCollisions.length > 0) {
+        const first = mergeCollisions[0];
+        if (btn) { btn.disabled = false; btn.innerText = `Merge (${allStays.length} stays)`; }
+        return customAlert(
+            "Room Overlap Blocked",
+            `Cannot merge stays into Room ${first.roomDisplay} from ${earliestIn} to ${latestOut}.\n\n${first.conflictGuest} already occupies Room ${first.roomDisplay} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}).`
+        );
+    }
 
     const fillPhone = primary.phone || absorbedList.map(b => b.phone).find(Boolean) || '';
     const fillEmail = primary.email || absorbedList.map(b => b.email).find(Boolean) || '';
@@ -904,8 +1080,8 @@ export const confirmMerge = async () => {
             phone: fillPhone,
             email: fillEmail,
             country: fillCountry,
-            rooms: fallbackRooms,
-            room: fallbackRooms[0] || '',
+            rooms: targetRooms,
+            room: targetRooms[0] || '',
             totalPrice: combinedTotal,
             netPrice: combinedNet,
             payments: combinedPayments,
@@ -938,7 +1114,7 @@ export const confirmMerge = async () => {
 
         mergeState = null;
         if (window.closeModal) window.closeModal('merge-modal');
-        if (window.closeGuestModal) window.closeGuestModal();
+        if (window.closeGuestModal) window.closeGuestModal(true);
         customAlert("Merge Complete", `Merged ${allStays.length} stays into ${primary.bookId || id}!\n\nNew Stay: ${earliestIn} to ${latestOut}\nTotal: ฿${combinedTotal.toLocaleString()}`);
     } catch (err) {
         console.error("Merge Error:", err);
@@ -1180,12 +1356,21 @@ export const undoEarlyCheckout = async () => {
     const rL = s.rooms || [s.room];
 
     const hotelRooms = getHotelRooms();
-    const occ = window.getOccupiedRooms ? window.getOccupiedRooms(s.checkOut, originalOut, id) : new Set();
-    for (const r of rL) {
-        const isOcc = window.isRoomOccupied ? window.isRoomOccupied(r, occ) : occ.has(r);
-        if (isOcc) {
-            return customAlert("Collision Detected", `Cannot revert early checkout. Room ${getRoomDisplayName(r, hotelRooms) || r} is already occupied between ${s.checkOut} and ${originalOut}.`);
-        }
+    const revertCollisions = findRoomCollisions({
+        bookingId: id,
+        propertyId: s.property || window.currentPropertyId,
+        checkIn: s.checkOut,
+        checkOut: originalOut,
+        roomIds: rL,
+        includeCheckedOut: true,
+        hotelRooms
+    });
+    if (revertCollisions.length > 0) {
+        const c = revertCollisions[0];
+        return customAlert(
+            "Collision Detected",
+            `Cannot revert early checkout. Room ${c.roomDisplay || getRoomDisplayName(c.roomId, hotelRooms) || c.roomId} is already occupied (${c.conflictGuest || 'another guest'}) between ${s.checkOut} and ${originalOut}.`
+        );
     }
 
     const todayStr = getLocalYMD(new Date());
@@ -2131,6 +2316,36 @@ export const confirmSwapChain = async () => {
             }
         });
 
+        // 4b. Final zero-collision verification across resulting occupying stays
+        const finalStateList = [];
+        Object.values(swapSim.bookings).forEach(b => {
+            if (!b || absorbedIds.has(b.id) || b.id === splitLeg2Id) return;
+            const mergedDoc = updates.has(b.id) ? { ...b, ...updates.get(b.id) } : b;
+            finalStateList.push(mergedDoc);
+        });
+        creates.forEach((data, docId) => {
+            if (!absorbedIds.has(docId)) finalStateList.push(data);
+        });
+        for (const docItem of finalStateList) {
+            const rList = getBookingRoomList(docItem);
+            if (rList.length === 0 || !isCalendarRowBooking(docItem.status, true)) continue;
+            const postCollisions = findRoomCollisions({
+                bookingId: docItem.id,
+                propertyId: curProp,
+                checkIn: docItem.checkIn,
+                checkOut: docItem.checkOut,
+                roomIds: rList,
+                includeCheckedOut: true,
+                bookings: finalStateList,
+                hotelRooms
+            });
+            if (postCollisions.length > 0) {
+                const c = postCollisions[0];
+                if (btn) { btn.disabled = false; btn.innerText = `Apply All (${swapSim.movesLog.length})`; }
+                return customAlert("Collision Detected", `Swap cannot be committed because Room ${c.roomDisplay} still overlaps with ${c.conflictGuest}.`);
+            }
+        }
+
         // 5. Emit exactly one write per affected document to the Firestore batch
         creates.forEach((data, docId) => {
             if (!absorbedIds.has(docId)) {
@@ -2159,7 +2374,7 @@ export const confirmSwapChain = async () => {
         swapSim = null;
 
         if (window.closeModal) window.closeModal('swap-modal');
-        if (window.closeGuestModal) window.closeGuestModal();
+        if (window.closeGuestModal) window.closeGuestModal(true);
         showToast("Room Swap Complete", `Updated ${totalMoves} room assignment(s)${mergeCount ? ` and merged ${mergeCount} stay(s)` : ''}.`);
     } catch (err) {
         console.error("Swap Error:", err);

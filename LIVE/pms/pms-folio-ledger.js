@@ -5,7 +5,8 @@
 
 import { parseYMD, getLocalYMD, getNearestEvent } from '../core/dates.js';
 import { roundCurrency, formatCurrency, getCurrencySymbol } from '../core/money.js';
-import { resolveRoomCategory, resolveHotelRoom } from '../core/properties.js';
+import { toCanonicalPropId, resolveRoomCategory, resolveHotelRoom, getRoomDisplayName } from '../core/properties.js';
+import { isOccupyingBooking, isCalendarRowBooking, findRoomCollisions } from '../core/occupancy.js';
 import { getCmStayQuote } from '../cm/cm-ripple.js';
 import { functions } from '../core/config.js';
 import { customAlert, showToast } from '../core/ui-dialogs.js';
@@ -190,6 +191,7 @@ export const openChargeModal = () => {
     if (aEl) aEl.value = '';
     if (dtEl) dtEl.value = $('check-in')?.value || getLocalYMD(new Date());
 
+    const curSym = getCurrencySymbol(getActiveCurrency());
     const presetsWrap = $('charge-presets-container') || $('charge-modal')?.querySelector('.preset-pill')?.parentElement;
     if (presetsWrap) {
         const propAddons = (window.currentPropertyConfig && Array.isArray(window.currentPropertyConfig.addons) && window.currentPropertyConfig.addons.length > 0)
@@ -204,9 +206,16 @@ export const openChargeModal = () => {
                 { name: 'Scooter Rental', price: 250 }
             ];
 
-        presetsWrap.innerHTML = propAddons.map(a => `
-            <span class="preset-pill" onclick="window.applyChargePreset('${a.name}', ${a.price})">${a.name} ฿${a.price}</span>
-        `).join('');
+        presetsWrap.innerHTML = '';
+        propAddons.forEach(a => {
+            const pill = document.createElement('span');
+            pill.className = 'preset-pill';
+            const nameStr = String(a?.name || '').trim();
+            const priceVal = Number(a?.price) || 0;
+            pill.textContent = `${nameStr} ${curSym}${priceVal}`;
+            pill.onclick = () => applyChargePreset(nameStr, priceVal);
+            presetsWrap.appendChild(pill);
+        });
     }
 
     const m = $('charge-modal');
@@ -236,10 +245,11 @@ export const confirmAddCharge = () => {
     if (!desc) return window.customAlert ? window.customAlert("Missing Info", "Please enter a description for the charge.") : null;
     if (isNaN(amt) || amt <= 0) return window.customAlert ? window.customAlert("Invalid Amount", "Please enter a valid charge amount.") : null;
 
+    const currency = getActiveCurrency();
     const chargeObj = {
         id: 'chg_' + Math.random().toString(36).substr(2, 9),
         desc: desc.toUpperCase(),
-        amt: roundCurrency(amt),
+        amt: roundCurrency(amt, currency),
         date
     };
 
@@ -248,7 +258,7 @@ export const confirmAddCharge = () => {
 
     const curTot = Number($('total-price')?.value) || 0;
     const totEl = $('total-price');
-    if (totEl) totEl.value = (curTot + chargeObj.amt).toFixed(2);
+    if (totEl) totEl.value = roundCurrency(curTot + chargeObj.amt, currency).toFixed(2);
 
     renderExtraCharges();
     calcFinancials();
@@ -260,13 +270,21 @@ export const removeCharge = chargeId => {
     const idx = window.activeExtraCharges.findIndex(c => c.id === chargeId);
     if (idx > -1) {
         const removed = window.activeExtraCharges.splice(idx, 1)[0];
+        const removedAmt = Number(removed.amt ?? removed.amount ?? removed.price ?? 0) || 0;
         const curTot = Number($('total-price')?.value) || 0;
         const totEl = $('total-price');
-        if (totEl) totEl.value = Math.max(0, curTot - removed.amt).toFixed(2);
+        if (totEl) totEl.value = Math.max(0, roundCurrency(curTot - removedAmt, getActiveCurrency())).toFixed(2);
         renderExtraCharges();
         calcFinancials();
     }
 };
+
+const escChargeHtml = s => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 export const renderExtraCharges = () => {
     const wrapper = $('extra-charges-wrapper');
@@ -274,27 +292,34 @@ export const renderExtraCharges = () => {
     const totalEl = $('extra-charges-total');
     if (!wrapper || !list) return;
 
+    const currency = getActiveCurrency();
+    const curSym = getCurrencySymbol(currency);
     const charges = window.activeExtraCharges || [];
     if (charges.length === 0) {
         wrapper.classList.add('hidden');
         list.innerHTML = '';
-        if (totalEl) totalEl.innerText = '+฿0';
+        if (totalEl) totalEl.innerText = `+${curSym}0`;
         return;
     }
 
     wrapper.classList.remove('hidden');
     let sum = 0;
-    list.innerHTML = charges.map(c => {
-        sum += Number(c.amt);
+    list.innerHTML = charges.map((c, idx) => {
+        const amt = Number(c.amt ?? c.amount ?? c.total_price ?? c.total ?? c.price ?? 0) || 0;
+        const desc = String(c.desc || c.description || c.name || c.title || 'SERVICE').trim();
+        const qty = parseFloat(c.qty ?? c.quantity ?? 1);
+        const qtyTag = Number.isFinite(qty) && qty > 1 ? ` ×${qty}` : '';
+        const chgId = c.id || `chg_${idx}`;
+        sum += amt;
         return `
             <div class="flex items-center justify-between bg-white px-2 py-1 rounded border border-amber-200 text-xs">
                 <div class="flex items-center gap-1.5 truncate">
-                    <span class="font-black text-slate-700 uppercase">${c.desc}</span>
-                    <span class="text-[9px] font-bold text-slate-400">(${c.date ? c.date.substr(5) : ''})</span>
+                    <span class="font-black text-slate-700 uppercase">${escChargeHtml(desc)}${qtyTag}</span>
+                    <span class="text-[9px] font-bold text-slate-400">(${escChargeHtml(c.date ? String(c.date).substr(5) : '')})</span>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
-                    <span class="font-black text-amber-700">+฿${Number(c.amt).toFixed(2)}</span>
-                    <button type="button" onclick="window.removeCharge('${c.id}')" class="p-0.5 text-red-400 hover:text-red-600 rounded cursor-pointer" title="Delete Charge">
+                    <span class="font-black text-amber-700">+${curSym}${formatCurrency(amt, currency, false)}</span>
+                    <button type="button" onclick="window.removeCharge('${escChargeHtml(chgId)}')" class="p-0.5 text-red-400 hover:text-red-600 rounded cursor-pointer" title="Delete Charge">
                         <i data-lucide="trash-2" size="12"></i>
                     </button>
                 </div>
@@ -302,7 +327,7 @@ export const renderExtraCharges = () => {
         `;
     }).join('');
 
-    if (totalEl) totalEl.innerText = `+฿${sum.toFixed(2)}`;
+    if (totalEl) totalEl.innerText = `+${curSym}${formatCurrency(sum, currency, false)}`;
     if (window.lucide) window.lucide.createIcons();
 };
 
@@ -422,6 +447,7 @@ export const calcExtension = () => {
 };
 
 export const confirmExtension = async () => {
+    const cI = $('check-in')?.value;
     const cO = $('check-out')?.value;
     if (!cO) return window.customAlert ? window.customAlert("Missing Date", "Please set a check-out date first.") : null;
     const aP = $('ext-price')?.value;
@@ -430,6 +456,31 @@ export const confirmExtension = async () => {
     const d = new Date(cO + "T12:00:00Z");
     d.setUTCDate(d.getUTCDate() + days);
     const nCo = d.toISOString().split('T')[0];
+
+    const cId = $('guest-id')?.value || null;
+    const curStat = $('guest-status-hidden')?.value || 'future';
+    const assignedRooms = Array.from($$('.assigned-room-select') || []).map(sel => sel.value).filter(Boolean);
+    if (assignedRooms.length > 0 && isCalendarRowBooking(curStat, true)) {
+        const curProp = toCanonicalPropId(window.currentPropertyId || window.getCurrentPropertyId?.() || '');
+        const checkStart = cO;
+        const collisions = findRoomCollisions({
+            bookingId: cId,
+            propertyId: curProp,
+            checkIn: checkStart,
+            checkOut: nCo,
+            roomIds: assignedRooms,
+            includeCheckedOut: true,
+            bookings: window.staff || [],
+            hotelRooms: window.hotelRooms || []
+        });
+        if (collisions.length > 0) {
+            const first = collisions[0];
+            return customAlert(
+                "Room Occupied — Cannot Extend",
+                `Room ${first.roomDisplay} is already booked by ${first.conflictGuest} (${first.conflictingBooking.checkIn} → ${first.conflictingBooking.checkOut}) during the extended nights (${checkStart} → ${nCo}).\n\nUse Split or Swap (↔) to move one of the stays first.`
+            );
+        }
+    }
 
     $('check-out').value = nCo;
     const totEl = $('total-price');
@@ -834,6 +885,526 @@ export const confirmResolveStripeHold = (action = 'release') => {
 };
 
 // --------------------------------------------------------------------------
+// 5B. GUEST CONFIRMATION & TEMPLATE EMAIL DISPATCHER
+// --------------------------------------------------------------------------
+
+const EMAIL_SIMPLE_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const isOtaProxyAddress = email => {
+    const lower = String(email || '').trim().toLowerCase();
+    if (!lower) return false;
+    return (
+        lower.includes('booking.com') ||
+        lower.includes('agoda') ||
+        lower.includes('expedia') ||
+        lower.includes('@m.trip.com') ||
+        lower.includes('@reply.') ||
+        lower.includes('@messages.')
+    );
+};
+
+const stripHtmlAndLinksPreview = rawText => {
+    let out = String(rawText || '');
+    out = out.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<\/div>/gi, '\n');
+    out = out.replace(/<[^>]+>/g, '');
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, '$1');
+    out = out.replace(/https?:\/\/[^\s<>"{}|\\^`[\]]+/gi, '[link removed]');
+    out = out.replace(/\bwww\.[^\s<>"{}|\\^`[\]]+/gi, '[link removed]');
+    return out.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+const formatEmailHumanDate = (ymdStr, includeWeekday = true) => {
+    if (!ymdStr || !/^\d{4}-\d{2}-\d{2}$/.test(ymdStr)) return ymdStr || '--';
+    try {
+        const dt = new Date(`${ymdStr}T12:00:00Z`);
+        return dt.toLocaleDateString('en-US', includeWeekday
+            ? { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }
+            : { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }
+        );
+    } catch (_) {
+        return ymdStr;
+    }
+};
+
+const interpolateTemplateString = (tplStr, varsMap = {}) => {
+    const lookup = {};
+    Object.entries(varsMap).forEach(([k, v]) => {
+        lookup[k.toLowerCase()] = v === undefined || v === null ? '' : String(v);
+    });
+    return String(tplStr || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
+        const norm = String(key).toLowerCase();
+        return Object.prototype.hasOwnProperty.call(lookup, norm) ? lookup[norm] : '';
+    });
+};
+
+const BADGE_TARGET_LABELS = {
+    auto: 'Badge: Auto Confirm',
+    confirm_std: 'Badge: Confirm (Std)',
+    confirm_peak: 'Badge: Confirm (Peak)',
+    prepost: 'Badge: Pre/Post Sent',
+    special: 'Badge: Special Sent',
+    none: 'No badge change'
+};
+
+const resolveConfirmationFromPreview = () => {
+    const cfg = window.currentPropertyConfig || {};
+    if (cfg.confirmationEmail && EMAIL_SIMPLE_RE.test(String(cfg.confirmationEmail).trim())) {
+        return String(cfg.confirmationEmail).trim().toLowerCase();
+    }
+    const shortTag = String(cfg.short || window.currentPropertyId || 'prop')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+    const smtpUser = String(cfg.smtpUserDisplay || '').trim().toLowerCase();
+    const propEmail = String(cfg.email || '').trim().toLowerCase();
+    const authDomain = smtpUser.includes('@') ? smtpUser.split('@')[1] : '';
+    const propDomain = EMAIL_SIMPLE_RE.test(propEmail) ? propEmail.split('@')[1] : '';
+    const customDomain = (authDomain && !authDomain.endsWith('gmail.com')) ? authDomain : propDomain;
+    if (customDomain && shortTag && !customDomain.endsWith('gmail.com')) {
+        return `info+${shortTag}@${customDomain}`;
+    }
+    if (EMAIL_SIMPLE_RE.test(smtpUser)) {
+        const local = smtpUser.split('@')[0].split('+')[0];
+        const dom = smtpUser.split('@')[1];
+        return shortTag ? `${local}+${shortTag}@${dom}` : smtpUser;
+    }
+    if (EMAIL_SIMPLE_RE.test(propEmail)) return propEmail;
+    return shortTag ? `info+${shortTag}@[connect-gmail-in-setup]` : 'info@[connect-gmail-in-setup]';
+};
+
+const buildBookingTemplateVars = () => {
+    const cfg = window.currentPropertyConfig || {};
+    const curProp = String(window.currentPropertyId || cfg.id || 'Property').trim();
+    const propName = String(cfg.name || cfg.short || curProp).trim();
+    const propShort = String(cfg.short || curProp).toUpperCase().trim();
+    const currency = String(cfg.currency || 'THB').toUpperCase().trim();
+    const sym = getCurrencySymbol(currency);
+
+    const checkIn = String($('check-in')?.value || '').trim();
+    const checkOut = String($('check-out')?.value || '').trim();
+    let nights = 1;
+    if (checkIn && checkOut && checkIn < checkOut) {
+        nights = Math.max(1, Math.round((parseYMD(checkOut) - parseYMD(checkIn)) / 86400000));
+    }
+    const pax = Math.max(1, parseInt($('pax-count')?.value, 10) || 1);
+
+    const guestFirst = String($('first-name')?.value || '').trim();
+    const guestLast = String($('last-name')?.value || '').trim();
+    const guestFullName = `${guestFirst} ${guestLast}`.trim() || 'Guest';
+    const greetingName = guestFirst || guestLast || 'Guest';
+
+    const refCode = String($('booking-id')?.value || $('guest-id')?.value || '--').trim();
+    const sourceSel = $('booking-source');
+    const sourceLabel = sourceSel?.options?.[sourceSel.selectedIndex]?.text || String(sourceSel?.value || 'Direct').toUpperCase();
+
+    const hotelRooms = window.getHotelRooms ? window.getHotelRooms() : (window.hotelRooms || []);
+    const assignedLabels = Array.from($$('.assigned-room-select') || [])
+        .map(sel => sel.value?.trim())
+        .filter(Boolean)
+        .map(rid => getRoomDisplayName(rid, hotelRooms) || rid);
+    const bookedType = String($('booked-type')?.value || '').trim() || 'Standard';
+    const roomStr = assignedLabels.join(', ') || bookedType || 'Assigned on arrival';
+    const roomSummary = assignedLabels.length > 0
+        ? (bookedType ? `${bookedType} (${assignedLabels.join(', ')})` : assignedLabels.join(', '))
+        : bookedType;
+
+    const totalNum = Number($('total-price')?.value) || 0;
+    let paidNum = 0;
+    $$('.payment-row').forEach(r => { paidNum += Number(r.querySelector('.pay-amt')?.value) || 0; });
+    const dueNum = Math.max(0, roundCurrency(totalNum - paidNum));
+    const overpaidNum = paidNum > totalNum + 0.01 ? roundCurrency(paidNum - totalNum) : 0;
+    const fmtMoney = n => `${sym}${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const refState = parseInt($('refund-btn')?.dataset?.state || 0, 10);
+    const policyLabel = refState === 1 ? 'Non-Refundable' : (refState === 2 ? 'Flexible / Refundable' : 'Standard');
+
+    const checkInTime = String(cfg.checkInTime || '14:00').trim();
+    const checkOutTime = String(cfg.checkOutTime || '11:00').trim();
+    const senderEmail = resolveConfirmationFromPreview();
+
+    const eventList = Array.isArray(window.eventDates) ? window.eventDates
+        : (Array.isArray(window.fmpDates) ? window.fmpDates : (Array.isArray(cfg.events) ? cfg.events : []));
+    const eventsEnabled = cfg.enableEventRates !== undefined ? Boolean(cfg.enableEventRates) : eventList.length > 0;
+    let isEventStay = false;
+    if (eventsEnabled && eventList.length > 0 && checkIn && checkOut && checkIn < checkOut) {
+        const curMs = parseYMD(checkIn);
+        const endMs = parseYMD(checkOut);
+        for (let ms = curMs; ms < endMs; ms += 86400000) {
+            if (Math.abs(getNearestEvent(ms, eventList)) <= 1) {
+                isEventStay = true;
+                break;
+            }
+        }
+    }
+
+    return {
+        isEventStay,
+        vars: {
+            firstName: greetingName,
+            lastName: guestLast,
+            fullName: guestFullName,
+            propertyName: propName,
+            propertyShort: propShort,
+            bookId: refCode,
+            source: sourceLabel,
+            checkIn: formatEmailHumanDate(checkIn, true),
+            checkInShort: formatEmailHumanDate(checkIn, false),
+            checkOut: formatEmailHumanDate(checkOut, true),
+            checkOutShort: formatEmailHumanDate(checkOut, false),
+            nights: String(nights),
+            pax: String(pax),
+            room: roomStr,
+            bookedType,
+            roomSummary,
+            totalPrice: fmtMoney(totalNum),
+            paid: fmtMoney(paidNum),
+            balanceDue: overpaidNum > 0 ? `Credit ${fmtMoney(overpaidNum)}` : (dueNum > 0 ? fmtMoney(dueNum) : 'Paid in Full'),
+            policy: policyLabel,
+            checkInTime,
+            checkOutTime,
+            phone: String(cfg.phone || '').trim(),
+            address: String(cfg.address || cfg.location || '').trim(),
+            senderEmail,
+            guaranteeLink: ''
+        },
+        hasDue: dueNum > 0.01
+    };
+};
+
+const buildBuiltinPreviewContent = vars => ({
+    subject: `Booking Confirmation - ${vars.propertyName} (#${vars.bookId})`,
+    body: [
+        `Hi ${vars.firstName},`,
+        ``,
+        `Thank you for choosing ${vars.propertyName}! Your reservation #${vars.bookId} is confirmed.`,
+        ``,
+        `Check-In: ${vars.checkIn} (from ${vars.checkInTime})`,
+        `Check-Out: ${vars.checkOut} (before ${vars.checkOutTime})`,
+        `Stay: ${vars.nights} night(s) · ${vars.pax} guest(s)`,
+        `Accommodation: ${vars.roomSummary}`,
+        `Policy: ${vars.policy}`,
+        `Total: ${vars.totalPrice}`,
+        `Balance Due: ${vars.balanceDue}`
+    ].join('\n'),
+    badgeTarget: 'auto',
+    includeSummaryBox: true,
+    includeGuaranteeLink: false
+});
+
+const syncConfirmModalOptionsState = () => {
+    const plainChk = $('confirm-email-plain-only');
+    const summaryChk = $('confirm-email-include-summary');
+    const cardChk = $('confirm-email-include-card');
+    const isPlain = Boolean(plainChk?.checked);
+    if (summaryChk) {
+        summaryChk.disabled = isPlain;
+        if (isPlain) summaryChk.checked = false;
+    }
+    if (cardChk) {
+        cardChk.disabled = isPlain;
+        if (isPlain) cardChk.checked = false;
+    }
+};
+
+const applySelectedTemplateToCompose = ({ resetOptionsFromTpl = true } = {}) => {
+    const tplSel = $('confirm-email-template');
+    const subjEl = $('confirm-email-subject');
+    const bodyEl = $('confirm-email-body');
+    const plainChk = $('confirm-email-plain-only');
+    const summaryChk = $('confirm-email-include-summary');
+    const cardChk = $('confirm-email-include-card');
+    const badgeHint = $('confirm-email-badge-hint');
+    const toEmail = String($('confirm-email-to')?.value || '').trim();
+    const isProxy = isOtaProxyAddress(toEmail);
+
+    const cfg = window.currentPropertyConfig || {};
+    const templates = Array.isArray(cfg.emailTemplates) ? cfg.emailTemplates : [];
+    const selectedId = String(tplSel?.value || '').trim();
+    const tpl = selectedId ? templates.find(t => t && t.id === selectedId) : null;
+
+    const { vars, hasDue } = buildBookingTemplateVars();
+    const hasStripeCard = Boolean(window.activeBookingStripeState?.stripePaymentMethodId);
+    const hasStripePk = Boolean(cfg.stripePublishableKey);
+
+    if (tpl) {
+        if (resetOptionsFromTpl) {
+            if (plainChk) plainChk.checked = isProxy;
+            if (summaryChk) summaryChk.checked = !isProxy && (tpl.includeSummaryBox !== false);
+            if (cardChk) cardChk.checked = !isProxy && Boolean(tpl.includeGuaranteeLink && hasStripePk);
+        }
+        const usePlain = Boolean(plainChk?.checked);
+        let subj = interpolateTemplateString(tpl.subject || `{{propertyName}} - #{{bookId}}`, vars);
+        let body = (usePlain && tpl.otaPlainBody && String(tpl.otaPlainBody).trim())
+            ? interpolateTemplateString(tpl.otaPlainBody, vars)
+            : interpolateTemplateString(tpl.body || '', vars);
+        if (usePlain) {
+            subj = stripHtmlAndLinksPreview(subj);
+            body = stripHtmlAndLinksPreview(body);
+        }
+        if (subjEl) subjEl.value = subj;
+        if (bodyEl) bodyEl.value = body;
+        if (badgeHint) badgeHint.textContent = BADGE_TARGET_LABELS[tpl.badgeTarget || 'auto'] || '';
+    } else {
+        const builtin = buildBuiltinPreviewContent(vars);
+        if (resetOptionsFromTpl) {
+            if (plainChk) plainChk.checked = isProxy;
+            if (summaryChk) summaryChk.checked = !isProxy;
+            if (cardChk) cardChk.checked = !isProxy && Boolean(hasStripePk && (hasDue || !hasStripeCard));
+        }
+        const usePlain = Boolean(plainChk?.checked);
+        if (subjEl) subjEl.value = usePlain ? stripHtmlAndLinksPreview(builtin.subject) : builtin.subject;
+        if (bodyEl) bodyEl.value = usePlain ? stripHtmlAndLinksPreview(builtin.body) : builtin.body;
+        if (badgeHint) badgeHint.textContent = BADGE_TARGET_LABELS.auto;
+    }
+
+    syncConfirmModalOptionsState();
+};
+
+const updateConfirmProxyWarning = emailVal => {
+    const warnEl = $('confirm-email-proxy-warn');
+    if (!warnEl) return;
+    const lower = String(emailVal || '').trim().toLowerCase();
+    if (!lower || lower === '***') {
+        warnEl.textContent = 'No guest email on file yet. Enter the guest\'s email address above before sending.';
+        warnEl.className = 'p-2 rounded border text-[10.5px] font-semibold leading-snug bg-amber-50 border-amber-200 text-amber-900';
+        return;
+    }
+    if (lower.includes('booking.com')) {
+        warnEl.textContent = 'Booking.com alias address: HTML & links are stripped automatically because Booking.com blocks links/HTML. Also ensure your sending domain is added under Booking.com Extranet -> Authorized Senders.';
+        warnEl.className = 'p-2 rounded border text-[10.5px] font-semibold leading-snug bg-indigo-50 border-indigo-200 text-indigo-900';
+        return;
+    }
+    if (lower.includes('agoda') || isOtaProxyAddress(lower)) {
+        warnEl.textContent = 'OTA proxy email detected: Plain-Text & Link-Free mode enabled so the OTA firewall delivers your message cleanly.';
+        warnEl.className = 'p-2 rounded border text-[10.5px] font-semibold leading-snug bg-amber-50 border-amber-200 text-amber-900';
+        return;
+    }
+    warnEl.className = 'hidden p-2 rounded border text-[10.5px] font-semibold leading-snug';
+    warnEl.textContent = '';
+};
+
+export const openSendConfirmationModal = () => {
+    const bookingId = $('guest-id')?.value?.trim() || window.activeBookingStripeState?.id;
+    if (!bookingId) {
+        return customAlert('Save Booking First', 'Please save this reservation before sending an email.');
+    }
+
+    const cfg = window.currentPropertyConfig || {};
+    const fromPreview = $('confirm-email-from-preview');
+    if (fromPreview) fromPreview.textContent = resolveConfirmationFromPreview();
+
+    const smtpWarn = $('confirm-email-smtp-missing');
+    const setupLink = $('confirm-email-setup-link');
+    const canonProp = String(window.currentPropertyId || cfg.id || '').trim();
+    if (setupLink && canonProp) {
+        setupLink.href = `setup.html?p=${encodeURIComponent(canonProp)}#sec-prop-email-setup`;
+    }
+    if (smtpWarn) {
+        smtpWarn.classList.toggle('hidden', Boolean(cfg.smtpConfigured));
+    }
+
+    const toInput = $('confirm-email-to');
+    const currentEmail = String($('email')?.value || '').trim();
+    if (toInput) {
+        toInput.value = currentEmail === '***' ? '' : currentEmail;
+    }
+
+    const tplSel = $('confirm-email-template');
+    const templates = Array.isArray(cfg.emailTemplates) ? cfg.emailTemplates : [];
+    const { isEventStay } = buildBookingTemplateVars();
+
+    if (tplSel) {
+        tplSel.innerHTML = '';
+        templates.forEach(t => {
+            if (!t || !t.id) return;
+            const opt = document.createElement('option');
+            opt.value = t.id;
+            opt.textContent = t.name || t.id;
+            tplSel.appendChild(opt);
+        });
+        const builtinOpt = document.createElement('option');
+        builtinOpt.value = '';
+        builtinOpt.textContent = 'Built-in Standard Confirmation';
+        tplSel.appendChild(builtinOpt);
+
+        let defaultId = '';
+        const isProxy = isOtaProxyAddress(toInput?.value || '');
+        if (isProxy && cfg.autoEmailOtaTemplateId && cfg.autoEmailOtaTemplateId !== '__SKIP__' && templates.some(t => t.id === cfg.autoEmailOtaTemplateId)) {
+            defaultId = cfg.autoEmailOtaTemplateId;
+        } else if (isEventStay && cfg.autoEmailEventTemplateId && templates.some(t => t.id === cfg.autoEmailEventTemplateId)) {
+            defaultId = cfg.autoEmailEventTemplateId;
+        } else if (cfg.autoEmailTemplateId && templates.some(t => t.id === cfg.autoEmailTemplateId)) {
+            defaultId = cfg.autoEmailTemplateId;
+        } else if (isEventStay && templates.some(t => t.badgeTarget === 'confirm_peak')) {
+            defaultId = templates.find(t => t.badgeTarget === 'confirm_peak').id;
+        } else if (templates.some(t => t.badgeTarget === 'confirm_std')) {
+            defaultId = templates.find(t => t.badgeTarget === 'confirm_std').id;
+        } else if (templates.length > 0) {
+            defaultId = templates[0].id;
+        }
+        tplSel.value = defaultId;
+        tplSel.onchange = () => applySelectedTemplateToCompose({ resetOptionsFromTpl: true });
+    }
+
+    const plainChk = $('confirm-email-plain-only');
+    if (plainChk) {
+        plainChk.onchange = () => {
+            applySelectedTemplateToCompose({ resetOptionsFromTpl: false });
+        };
+    }
+
+    if (toInput) {
+        toInput.oninput = () => {
+            const wasProxy = toInput.dataset.wasProxy === '1';
+            const nowProxy = isOtaProxyAddress(toInput.value);
+            toInput.dataset.wasProxy = nowProxy ? '1' : '0';
+            updateConfirmProxyWarning(toInput.value);
+            if (wasProxy !== nowProxy) {
+                applySelectedTemplateToCompose({ resetOptionsFromTpl: true });
+            }
+        };
+        toInput.dataset.wasProxy = isOtaProxyAddress(toInput.value) ? '1' : '0';
+        updateConfirmProxyWarning(toInput.value);
+    }
+
+    applySelectedTemplateToCompose({ resetOptionsFromTpl: true });
+
+    const errEl = $('confirm-email-error');
+    if (errEl) {
+        errEl.classList.add('hidden');
+        errEl.textContent = '';
+    }
+
+    const modal = $('send-confirm-modal');
+    if (modal) {
+        modal.classList.add('active');
+        modal.style.display = 'flex';
+    }
+    if (window.lucide) window.lucide.createIcons();
+};
+
+export const confirmSendBookingConfirmation = async () => {
+    const bookingId = $('guest-id')?.value?.trim() || window.activeBookingStripeState?.id;
+    if (!bookingId) return;
+
+    const toEmail = String($('confirm-email-to')?.value || '').trim();
+    const templateId = String($('confirm-email-template')?.value || '').trim();
+    const customSubject = String($('confirm-email-subject')?.value || '').trim();
+    const customBody = String($('confirm-email-body')?.value || '').trim();
+    const plainTextOnly = Boolean($('confirm-email-plain-only')?.checked);
+    const includeSummaryBox = !plainTextOnly && Boolean($('confirm-email-include-summary')?.checked);
+    const includeGuaranteeLink = !plainTextOnly && Boolean($('confirm-email-include-card')?.checked);
+
+    const cfg = window.currentPropertyConfig || {};
+    const templates = Array.isArray(cfg.emailTemplates) ? cfg.emailTemplates : [];
+    const tplObj = templateId ? templates.find(t => t && t.id === templateId) : null;
+    const badgeTarget = tplObj?.badgeTarget || 'auto';
+
+    const errEl = $('confirm-email-error');
+    const sendBtn = $('confirm-email-send-btn');
+
+    if (!EMAIL_SIMPLE_RE.test(toEmail)) {
+        if (errEl) {
+            errEl.textContent = 'Enter a valid recipient email address.';
+            errEl.classList.remove('hidden');
+        }
+        return;
+    }
+    if (!customSubject || !customBody) {
+        if (errEl) {
+            errEl.textContent = 'Both email subject and message body are required.';
+            errEl.classList.remove('hidden');
+        }
+        return;
+    }
+
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.innerHTML = '<span>Sending...</span>';
+    }
+
+    try {
+        const sendFn = httpsCallable(functions, 'sendBookingConfirmation');
+        const guaranteeBaseUrl = new URL('book.html', window.location.href).toString();
+        const res = await sendFn({
+            bookingId,
+            toEmailOverride: toEmail,
+            templateId,
+            customSubject,
+            customBody,
+            plainTextOnly,
+            stripLinks: plainTextOnly || isOtaProxyAddress(toEmail),
+            includeSummaryBox,
+            includeGuaranteeLink,
+            guaranteeBaseUrl,
+            badgeTarget
+        });
+        const d = res.data || {};
+        if (!d.ok) {
+            throw new Error('Could not dispatch email.');
+        }
+
+        if ($('email') && d.sentTo) {
+            $('email').value = d.sentTo;
+            if (window.checkEmailProxy) window.checkEmailProxy(d.sentTo);
+        }
+        const tplName = tplObj?.name || 'Custom Message';
+        window.activeBookingConfirmationState = {
+            id: bookingId,
+            sentAt: d.sentAt || new Date().toISOString(),
+            sentTo: d.sentTo || toEmail,
+            sentFrom: d.sentFrom || '',
+            templateName: tplName
+        };
+
+        const emailSentStatusEl = $('email-sent-status');
+        if (emailSentStatusEl) {
+            emailSentStatusEl.textContent = `Sent (${tplName})`;
+            emailSentStatusEl.className = 'text-[9px] font-black text-emerald-700 truncate';
+            emailSentStatusEl.title = `Sent ${tplName} to ${d.sentTo || toEmail} from ${d.sentFrom || ''}`;
+        }
+
+        if (window.setMulti) {
+            const ecState = (d.emailConfirm === 2 || d.emailConfirm === 'not_fmp') ? 2 : (d.emailConfirm ? 1 : 0);
+            window.setMulti(
+                'email-confirm-btn',
+                ecState,
+                ['CONFIRM: --', 'SENT: FMP', 'SENT: NOT FMP'],
+                ['text-slate-400 border-slate-300', 'bg-blue-100 text-blue-700 border-blue-400', 'bg-slate-200 text-slate-700 border-slate-400']
+            );
+            const prePostState = !d.emailPrePost ? 0 : (d.emailPrePost === 'sent' ? 1 : 2);
+            window.setMulti(
+                'email-prepost-btn',
+                prePostState,
+                ['PRE/POST: --', 'PRE/POST: SENT', 'PRE/POST: CONF'],
+                ['text-slate-400', 'bg-red-100 text-red-700 border-red-400', 'bg-green-100 text-green-700 border-green-400']
+            );
+            window.setMulti(
+                'email-special-btn',
+                d.emailSpecial ? 1 : 0,
+                ['SPECIAL: --', 'SPECIAL: SENT'],
+                ['text-slate-400', 'bg-yellow-100 text-yellow-700 border-yellow-400']
+            );
+        }
+
+        if (window.closeModal) window.closeModal('send-confirm-modal');
+        const modeTag = d.plainTextSent ? ' (Plain Text / Link-Free)' : '';
+        showToast('Email Sent', `Sent "${tplName}"${modeTag} to ${d.sentTo || toEmail}.`);
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = err?.message || 'Failed to send email.';
+            errEl.classList.remove('hidden');
+        }
+    } finally {
+        if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.innerHTML = '<i data-lucide="send" size="12"></i><span>Send Email</span>';
+            if (window.lucide) window.lucide.createIcons();
+        }
+    }
+};
+
+// --------------------------------------------------------------------------
 // 6. GLOBAL WINDOW EXPORTS
 // --------------------------------------------------------------------------
 
@@ -855,3 +1426,6 @@ window.copyCardGuaranteeLink = copyCardGuaranteeLink;
 window.openStripeCardModal = openStripeCardModal;
 window.confirmStripeCardAction = confirmStripeCardAction;
 window.confirmResolveStripeHold = confirmResolveStripeHold;
+window.openSendConfirmationModal = openSendConfirmationModal;
+window.confirmSendBookingConfirmation = confirmSendBookingConfirmation;
+

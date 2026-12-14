@@ -6,16 +6,16 @@
 import { auth, db, appId } from '../core/config.js';
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { doc, getDoc, setDoc, collection, onSnapshot, updateDoc, deleteField } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { loadPropertiesCatalog, toCanonicalPropId, resolveRoomCategory } from '../core/properties.js';
+import { loadPropertiesCatalog, toCanonicalPropId, resolveRoomCategory, parseChannexList, serializeChannexList } from '../core/properties.js';
 import { normalizeChannelRules, resolveChannelCode, getChannelByCode, isEventRatePlan } from '../core/channels.js';
 import { getLocalYMD, parseYMD } from '../core/dates.js';
 import { customAlert } from '../core/ui-dialogs.js';
-import { renderRateMatrix } from './cm-matrix-grid.js';
+import { renderRateMatrix, syncRateFilterDropdownUI } from './cm-matrix-grid.js';
 import { loadPropertyBaseline, checkMissing, renderManualGrid } from './cm-auditor.js';
 import { renderPromoRulesTable, detectPromoScheduleShifts } from './cm-promos.js';
 import { renderHealthAuditBanner } from '../core/health-audit.js';
 import './cm-bulk-drawer.js';
-import { pushToChannexAPI, saveAndSync } from '../channex.js';
+import { ChannexClient, pushToChannexAPI, saveAndSync } from '../channex.js';
 
 export let hasUnsavedChanges = false;
 export let hasLoadedPricingFromCloud = false;
@@ -286,11 +286,15 @@ export async function initCm() {
             : ((window.eventDates || []).length > 0);
 
         window.channexConfig = activeProp?.channex || {};
+        window.channexRooms = parseChannexList(activeProp?.channexRooms);
+        window.channexRatePlans = parseChannexList(activeProp?.channexRatePlans);
         window.channexMap = activeProp?.channexMap || [];
         window.channexRateMap = (activeProp?.channexRateMap || []).map(rm => ({
             ...rm,
-            channel: resolveChannelCode(rm.channel || rm.ratePlanTitle)
+            channel: resolveChannelCode(rm.channel || rm.ratePlanTitle),
+            isLos: rm.isLos || /\b(weekly|monthly|long[-\s]?stay|los|\d+\+\s*(?:n|nt|nts|night|nights))\b/i.test(rm.ratePlanTitle || '')
         }));
+        window.channexDerivedPlans = parseChannexList(activeProp?.channexDerivedPlans);
         window.promoRules = activeProp?.promoRules || [];
         window.dirtyDates = new Set();
         window.syncedDates = new Set();
@@ -323,9 +327,58 @@ export async function initCm() {
 
         if (loader) loader.style.display = 'none';
 
+        const needsPlanHydration = activeProp?.channexDerivedPlans === undefined
+            || activeProp?.channexRatePlans === undefined
+            || window.channexRatePlans.length === 0;
+        if (needsPlanHydration && window.channexConfig?.apiKey && window.channexConfig?.propId) {
+            refreshChannexPlansForCm(true).catch(err => console.warn('[CM Channex Auto-Refresh]:', err));
+        }
+
     } catch (err) {
         console.error("[CM Init Failed]:", err);
         if (loader) loader.style.display = 'none';
+    }
+}
+
+export async function refreshChannexPlansForCm(silent = false) {
+    const apiKey = window.channexConfig?.apiKey;
+    const propId = window.channexConfig?.propId;
+    if (!apiKey || !propId) {
+        if (!silent) customAlert("Channex Not Configured", "Add your Channex API Key & Property ID in Setup Step 3 first.");
+        return;
+    }
+
+    try {
+        if (!silent) customAlert("Refreshing Rates...", "Fetching base and derived rate plans from Channex...");
+        const { rooms, ratePlans, derivedRatePlans, channels } = await ChannexClient.fetchPropertySetupData(propId, apiKey);
+        window.channexRooms = rooms || [];
+        window.channexRatePlans = ratePlans || [];
+        window.channexDerivedPlans = derivedRatePlans || [];
+        if (Array.isArray(channels) && channels.length) {
+            window.channexConnectedChannels = channels;
+        }
+
+        if (window.currentPropertyId) {
+            await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'properties', window.currentPropertyId), {
+                channexRooms: serializeChannexList(window.channexRooms),
+                channexRatePlans: serializeChannexList(window.channexRatePlans),
+                channexDerivedPlans: serializeChannexList(window.channexDerivedPlans)
+            });
+        }
+
+        syncRateFilterDropdownUI();
+        renderRateMatrix();
+        renderHealthAuditBanner('cm-health-banner', 'cm');
+
+        if (!silent) {
+            customAlert(
+                "Channex Rates Refreshed",
+                `Loaded ${window.channexRatePlans.length} base plan(s) and ${window.channexDerivedPlans.length} derived plan(s). Check RATES → LOS to view derived Weekly/Monthly plans.`
+            );
+        }
+    } catch (err) {
+        console.error("[CM Refresh Channex Plans Error]:", err);
+        if (!silent) customAlert("Refresh Failed", err.message);
     }
 }
 
@@ -401,6 +454,7 @@ export async function togglePropertyEventRates() {
         console.warn("Could not persist event pricing toggle:", e);
     }
 
+    syncRateFilterDropdownUI();
     renderRateMatrix();
 }
 
@@ -418,6 +472,7 @@ export function updateEventPricingToggleUI() {
     const btnCurve = document.getElementById('btn-curve-tuner');
     if (btnCurve) btnCurve.style.display = isEn ? 'inline-flex' : 'none';
 
+    syncRateFilterDropdownUI();
     if (window.lucide) window.lucide.createIcons();
 }
 
@@ -638,6 +693,7 @@ if (typeof window !== 'undefined') {
     window.isEventPricingEnabled = isEventPricingEnabled;
     window.togglePropertyEventRates = togglePropertyEventRates;
     window.toggleEditMode = toggleEditMode;
+    window.refreshChannexPlansForCm = refreshChannexPlansForCm;
     window.reloadSettingsConfig = initCm;
 }
 

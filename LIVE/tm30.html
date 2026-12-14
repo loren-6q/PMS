@@ -205,6 +205,9 @@
                 <div id="edit-photo-wrap" class="hidden mb-3 bg-slate-900 rounded-lg border border-slate-300 overflow-hidden">
                     <div id="edit-ocr-error-banner" class="hidden bg-red-600 text-white text-[10px] font-black uppercase px-2.5 py-1.5 tracking-wide"></div>
                     <img id="edit-photo-img" src="" alt="Passport Photo" class="w-full max-h-48 object-contain mx-auto">
+                    <button type="button" id="edit-retry-ocr-btn" onclick="window.retryEditModalOcr()" class="hidden w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[10px] font-black uppercase py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+                        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Retry AI Passport OCR
+                    </button>
                 </div>
                 <input type="hidden" id="edit-doc-id">
                 <div class="grid grid-cols-2 gap-3 text-xs">
@@ -268,8 +271,9 @@
     </div>
 
     <script type="module">
-        import { db, appId } from './core/config.js';
+        import { db, functions, appId } from './core/config.js';
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
         import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
         import { loadPropertiesCatalog, toCanonicalPropId, toDisplayPropKey, getRoomDisplayName } from './core/properties.js';
         import { customAlert } from './core/ui-dialogs.js';
@@ -970,15 +974,18 @@
             if (!guest) return;
             const photoWrap = document.getElementById('edit-photo-wrap');
             const photoImg = document.getElementById('edit-photo-img');
+            const retryBtn = document.getElementById('edit-retry-ocr-btn');
             const errBanner = document.getElementById('edit-ocr-error-banner');
             const photoSrc = guest.photoUrl || (guest.photoBase64 ? `data:image/jpeg;base64,${guest.photoBase64}` : '');
             if (photoWrap && photoImg) {
                 if (photoSrc) {
                     photoImg.src = photoSrc;
                     photoWrap.classList.remove('hidden');
+                    retryBtn?.classList.remove('hidden');
                 } else {
                     photoImg.src = '';
                     photoWrap.classList.add('hidden');
+                    retryBtn?.classList.add('hidden');
                 }
             }
             if (errBanner) {
@@ -1007,6 +1014,97 @@
             document.getElementById('edit-year').value = guest.dobYear || '';
             document.getElementById('edit-gender').value = guest.gender || '';
             document.getElementById('edit-modal').classList.add('active');
+            if (window.lucide) window.lucide.createIcons();
+        };
+
+        window.retryEditModalOcr = async () => {
+            const id = document.getElementById('edit-doc-id')?.value;
+            const guest = currentSubmissionsList.find(g => g.id === id) || historyList.find(g => g.id === id);
+            if (!guest) return;
+
+            const btn = document.getElementById('edit-retry-ocr-btn');
+            const errBanner = document.getElementById('edit-ocr-error-banner');
+            const origHtml = btn ? btn.innerHTML : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Reading Passport...`;
+                if (window.lucide) window.lucide.createIcons();
+            }
+
+            try {
+                let imageBase64 = guest.photoBase64 || '';
+                if (!imageBase64 && guest.photoUrl) {
+                    const resp = await fetch(guest.photoUrl);
+                    if (!resp.ok) throw new Error(`Photo fetch failed (${resp.status})`);
+                    const blob = await resp.blob();
+                    imageBase64 = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                            const img = new Image();
+                            img.onload = () => {
+                                const maxDim = 1200;
+                                let { width, height } = img;
+                                if (width > maxDim || height > maxDim) {
+                                    if (width > height) {
+                                        height = Math.round((height * maxDim) / width);
+                                        width = maxDim;
+                                    } else {
+                                        width = Math.round((width * maxDim) / height);
+                                        height = maxDim;
+                                    }
+                                }
+                                const canvas = document.createElement('canvas');
+                                canvas.width = width;
+                                canvas.height = height;
+                                canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+                                resolve(canvas.toDataURL('image/jpeg', 0.85).split(',')[1]);
+                            };
+                            img.onerror = () => reject(new Error('Could not decode passport image'));
+                            img.src = reader.result;
+                        };
+                        reader.onerror = () => reject(new Error('Could not read passport photo'));
+                        reader.readAsDataURL(blob);
+                    });
+                }
+
+                if (!imageBase64) {
+                    throw new Error('No passport photo image available to retry.');
+                }
+
+                const parseFn = httpsCallable(functions, 'parsePassportScan', { timeout: 65000 });
+                const ocrResult = await parseFn({ imageBase64, mimeType: 'image/jpeg' });
+                const d = ocrResult?.data?.data || {};
+
+                if (d.firstName) document.getElementById('edit-first').value = d.firstName.toUpperCase();
+                if (d.middleName !== undefined) document.getElementById('edit-middle').value = String(d.middleName || '').toUpperCase();
+                if (d.lastName) document.getElementById('edit-last').value = d.lastName.toUpperCase();
+                if (d.passportNumber) document.getElementById('edit-passport').value = d.passportNumber.toUpperCase();
+                if (d.nationality) document.getElementById('edit-nationality').value = d.nationality.toUpperCase();
+                if (d.dobDay) document.getElementById('edit-day').value = d.dobDay;
+                if (d.dobMonth) document.getElementById('edit-month').value = d.dobMonth;
+                if (d.dobYear) document.getElementById('edit-year').value = d.dobYear;
+                if (d.gender) document.getElementById('edit-gender').value = d.gender.toUpperCase();
+
+                if (errBanner) {
+                    errBanner.textContent = '';
+                    errBanner.classList.add('hidden');
+                }
+                showToast('Extracted!', 'Review fields and click Save Changes.', 'success');
+            } catch (err) {
+                console.error('[TM30 Retry OCR Error]:', err);
+                const msg = err?.message || 'Could not extract passport fields.';
+                if (errBanner) {
+                    errBanner.textContent = `OCR Retry Issue: ${msg}`;
+                    errBanner.classList.remove('hidden');
+                }
+                showToast('OCR Issue', msg, 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = origHtml;
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            }
         };
 
         window.closeEditModal = () => { document.getElementById('edit-modal').classList.remove('active'); };

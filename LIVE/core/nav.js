@@ -310,6 +310,7 @@ export function mountNav() {
     if (!container) return;
 
     if (container.querySelector('header')) {
+        window.currentPropertyId = getActivePropertyId();
         updateNavBrandLogo();
         return;
     }
