@@ -18,7 +18,7 @@
 import { isOccupyingBooking } from './core/occupancy.js';
 import { parseYMD, getLocalYMD } from './core/dates.js';
 import { toCanonicalPropId, resolveRoomCategory } from './core/properties.js';
-import { isEventRatePlan } from './core/channels.js';
+import { isEventRatePlan, registerDynamicChannels } from './core/channels.js';
 import { customAlert } from './core/ui-dialogs.js';
 
 const CHANNEX_STAGING_HOST = "staging.channex.io";
@@ -173,6 +173,14 @@ export const ChannexClient = {
             channels = await this.requestAll(`/channels?filter[property_id]=${propId}`, {}, apiKey, isStaging);
         } catch (err) {
             console.warn("[Channex] Could not fetch connected channels:", err);
+        }
+
+        try {
+            const catalogRes = await this.request('/channels/list', { method: 'GET' }, apiKey, isStaging);
+            const catalogList = Array.isArray(catalogRes?.data) ? catalogRes.data : [];
+            if (catalogList.length > 0) registerDynamicChannels(catalogList);
+        } catch (err) {
+            console.warn("[Channex] Could not fetch full channel catalog:", err);
         }
 
         const propPlans = allPlans.filter(p => {

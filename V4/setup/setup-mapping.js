@@ -55,6 +55,7 @@ export async function fetchChannexData() {
         window.channexPolicies = policies.length ? policies : (window.channexPolicies || []);
         window.channexConnectedChannels = channels.length ? channels : (window.channexConnectedChannels || []);
 
+        reconcileChannexMappingsWithLivePlans();
         renderStep3UnifiedMapping();
         let saved = true;
         if (typeof window.savePropertyToDatabase === 'function') {
@@ -92,7 +93,9 @@ export function getAvailableMappingChannels() {
         { val: "WEB", label: "WEB - Direct Website" }
     ];
 
+    const listedCodes = new Set(['DEF', 'WEB']);
     CANONICAL_OTA_LIST.forEach(ch => {
+        listedCodes.add(ch.code);
         const conns = byCode.get(ch.code) || [];
         if (conns.length > 1) {
             conns.forEach(conn => {
@@ -109,6 +112,18 @@ export function getAvailableMappingChannels() {
             });
         } else {
             options.push({ val: ch.code, label: `${ch.code} - ${ch.name}` });
+        }
+    });
+
+    byCode.forEach((conns, code) => {
+        if (listedCodes.has(code)) return;
+        if (conns.length > 1) {
+            conns.forEach(conn => {
+                options.push({ val: `${code}::${conn.id}`, label: `${code} - ${conn.title}` });
+            });
+            options.push({ val: code, label: `${code} (All)` });
+        } else if (conns.length === 1) {
+            options.push({ val: `${code}::${conns[0].id}`, label: `${code} - ${conns[0].title}` });
         }
     });
 
@@ -480,8 +495,18 @@ function getDerivedPlanDisplayInfo(dp) {
 
 function buildDerivedLosCardHtml() {
     const derivedPlans = window.channexDerivedPlans || [];
-    const channelOptsList = getAvailableMappingChannels().filter(c => !c.val.includes('::'));
-    const defaultCreateChan = channelOptsList.some(c => c.val === 'BDC') ? 'BDC' : (channelOptsList[0]?.val || 'DEF');
+    const allOpts = getAvailableMappingChannels();
+    const byCode = getConnectedChannelsByCode();
+    const isConnOpt = (c) => c.val.includes('::') || byCode.has(c.val.split('::')[0]);
+    const channelOptsList = [
+        ...allOpts.filter(c => c.val === 'DEF' || c.val === 'WEB'),
+        ...allOpts.filter(c => c.val !== 'DEF' && c.val !== 'WEB' && isConnOpt(c)),
+        ...allOpts.filter(c => c.val !== 'DEF' && c.val !== 'WEB' && !isConnOpt(c))
+    ];
+    const defaultCreateChan = (
+        channelOptsList.find(c => c.val === 'BDC' || c.val.startsWith('BDC::'))
+        || channelOptsList[0]
+    )?.val || 'DEF';
     const channelOpts = channelOptsList
         .map(c => `<option value="${c.val}" ${c.val === defaultCreateChan ? 'selected' : ''}>${c.label}</option>`)
         .join('');
@@ -592,6 +617,64 @@ function buildDerivedLosCardHtml() {
     `;
 }
 
+function reconcileChannexMappingsWithLivePlans() {
+    const liveRooms = window.channexRooms || [];
+    const livePlans = window.channexRatePlans || [];
+    const liveDerived = window.channexDerivedPlans || [];
+
+    if (liveRooms.length > 0) {
+        const liveRoomIds = new Set(liveRooms.map(r => r.id));
+        window.channexMap = (window.channexMap || []).filter(m => m && m.channexId && liveRoomIds.has(m.channexId));
+    }
+
+    if (livePlans.length > 0) {
+        const livePlanById = new Map(livePlans.map(p => [p.id, p]));
+        const derivedIds = new Set(liveDerived.map(d => d.id));
+        window.channexRateMap = (window.channexRateMap || []).filter(r =>
+            r && r.ratePlanId && livePlanById.has(r.ratePlanId) && !derivedIds.has(r.ratePlanId)
+        );
+        window.channexRateMap.forEach(r => {
+            const p = livePlanById.get(r.ratePlanId);
+            const liveRoomId = p?.attributes?.room_type_id || p?.relationships?.room_type?.data?.id;
+            if (liveRoomId) r.channexRoomId = liveRoomId;
+        });
+
+        const existingIds = new Set(window.channexRateMap.map(r => r.ratePlanId));
+        (window.channexMap || []).forEach(m => {
+            if (!m?.channexId) return;
+            livePlans.forEach(plan => {
+                const rId = plan.attributes?.room_type_id || plan.relationships?.room_type?.data?.id;
+                if (rId !== m.channexId || existingIds.has(plan.id)) return;
+                const title = plan.attributes?.title || plan.id;
+                const detected = detectRatePlanClassification(title, plan);
+                existingIds.add(plan.id);
+                window.channexRateMap.push({
+                    ratePlanId: plan.id,
+                    pmsCategory: m.pmsCategory,
+                    catId: m.catId || null,
+                    channexRoomId: m.channexId,
+                    ratePlanTitle: title,
+                    channel: detected.channel,
+                    channelId: detected.channelId,
+                    connectionTitle: detected.connectionTitle,
+                    product: detected.isEvent ? 'evt' : 'std',
+                    policy: detected.policy,
+                    rateType: detected.policy,
+                    isEvent: detected.isEvent,
+                    isGhost: !!m.isGhost,
+                    ...(detected.isLos ? {
+                        isLos: true,
+                        losLabel: detected.losLabel || 'LOS',
+                        losMinNights: detected.losMinNights || 7,
+                        losDiscountPct: 0,
+                        losPromoMode: 'none'
+                    } : {})
+                });
+            });
+        });
+    }
+}
+
 export async function createDerivedLosPlansForAllRooms() {
     const apiKey = document.getElementById('chan-api-key')?.value.trim() || window.channexConfig?.apiKey;
     const propId = document.getElementById('chan-prop-id')?.value.trim() || window.channexConfig?.propId;
@@ -601,73 +684,154 @@ export async function createDerivedLosPlansForAllRooms() {
         return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID first.");
     }
 
-    const targetChannel = document.getElementById('los-new-channel')?.value || 'BDC';
+    const rawTarget = document.getElementById('los-new-channel')?.value || 'BDC';
+    const [targetChannel, targetChannelId = null] = rawTarget.includes('::') ? rawTarget.split('::') : [rawTarget, null];
+    const hasMultiConnForChannel = (getConnectedChannelsByCode().get(targetChannel) || []).length > 1;
     const targetPolicy = document.getElementById('los-new-policy')?.value || 'non-ref';
     const tierLabel = (document.getElementById('los-new-label')?.value || 'Weekly').trim();
     const minNights = Math.max(2, parseInt(document.getElementById('los-new-min')?.value, 10) || 7);
     const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-new-disc')?.value) || 0));
 
-    const parentMappings = (window.channexRateMap || []).filter(r =>
-        (r.channel || 'DEF') === targetChannel &&
-        (r.policy || 'non-ref') === targetPolicy &&
-        !r.isEvent &&
-        !r.isLos
-    );
-
-    if (parentMappings.length === 0) {
-        return customAlert(
-            "No Parent Plans Found",
-            `No mapped ${targetChannel} (${targetPolicy}) base rate plans were found. Create or map your base plans first.`
-        );
-    }
-
     try {
-        customAlert("Creating Derived Plans...", `Creating ${parentMappings.length} derived ${tierLabel} plan(s) in Channex...`);
+        customAlert("Creating Derived Plans...", `Validating live parent plans & creating ${tierLabel} plan(s) in Channex...`);
+
+        // Ensure we have live Channex base/derived plans for this exact property UUID
+        if ((window.channexRatePlans || []).length === 0) {
+            const setupData = await ChannexClient.fetchPropertySetupData(propId, apiKey);
+            window.channexRooms = setupData.rooms || window.channexRooms || [];
+            window.channexRatePlans = setupData.ratePlans || [];
+            window.channexDerivedPlans = setupData.derivedRatePlans || window.channexDerivedPlans || [];
+        }
+        reconcileChannexMappingsWithLivePlans();
+
+        const rawMappings = (window.channexRateMap || []).filter(r =>
+            resolveChannelCode(r.channel || 'DEF') === targetChannel &&
+            (!hasMultiConnForChannel || !targetChannelId || !r.channelId || r.channelId === targetChannelId) &&
+            (r.policy || 'non-ref') === targetPolicy &&
+            !r.isEvent &&
+            !r.isLos &&
+            r.ratePlanId
+        );
+
+        const livePlanMap = new Map();
+        (window.channexRatePlans || []).forEach(p => {
+            const pPropId = p.attributes?.property_id || p.relationships?.property?.data?.id;
+            if (!pPropId || pPropId === propId) {
+                livePlanMap.set(p.id, p);
+            }
+        });
+
+        const seenParentIds = new Set();
+        const validMappings = [];
+        let skippedStale = 0;
+
+        rawMappings.forEach(pm => {
+            if (seenParentIds.has(pm.ratePlanId)) return;
+            const livePlan = livePlanMap.get(pm.ratePlanId);
+            if (!livePlan) {
+                skippedStale++;
+                return;
+            }
+            seenParentIds.add(pm.ratePlanId);
+            validMappings.push({ pm, parentPlan: livePlan });
+        });
+
+        if (validMappings.length === 0) {
+            return customAlert(
+                "No Parent Plans Found",
+                `No live ${targetChannel} (${targetPolicy}) base rate plans exist for Channex property ${propId}. Check your Channel & Policy dropdowns in Step 3 or click "Fetch Channex Data".`
+            );
+        }
+
         window.channexDerivedPlans = window.channexDerivedPlans || [];
         let created = 0;
+        let skippedDup = 0;
+        const coveredCats = new Set();
+        const errors = [];
 
-        for (const pm of parentMappings) {
-            const parentPlan = (window.channexRatePlans || []).find(p => p.id === pm.ratePlanId);
-            const baseOptions = Array.isArray(parentPlan?.attributes?.options) && parentPlan.attributes.options.length > 0
+        for (const { pm, parentPlan } of validMappings) {
+            coveredCats.add(pm.pmsCategory);
+            const roomTypeId = parentPlan.attributes?.room_type_id || parentPlan.relationships?.room_type?.data?.id || pm.channexRoomId;
+            const chanPrefix = targetChannel === 'DEF' ? '' : `[${targetChannel}] `;
+            const title = `${chanPrefix}${tierLabel} (${minNights}+ Nts) ${pm.pmsCategory}`.trim();
+
+            const alreadyExists = window.channexDerivedPlans.some(dp => {
+                const dpParentId = dp.attributes?.parent_rate_plan_id || dp.relationships?.parent_rate_plan?.data?.id;
+                const dpTitle = String(dp.attributes?.title || '').trim().toLowerCase();
+                return dpParentId === pm.ratePlanId && dpTitle === title.toLowerCase();
+            });
+            if (alreadyExists) {
+                skippedDup++;
+                continue;
+            }
+
+            const baseOptions = Array.isArray(parentPlan.attributes?.options) && parentPlan.attributes.options.length > 0
                 ? parentPlan.attributes.options
                 : [{ occupancy: 1, is_primary: true, rate: 0 }];
 
             const derivedOptions = buildDerivedOptionsPayload(baseOptions, discountPct);
             const rateMode = derivedOptions.length > 1 ? 'cascade' : 'derived';
 
-            const chanPrefix = targetChannel === 'DEF' ? '' : `[${targetChannel}] `;
-            const title = `${chanPrefix}${tierLabel} (${minNights}+ Nts) ${pm.pmsCategory}`.trim();
-            const res = await ChannexClient.createRatePlan(propId, {
-                title,
-                room_type_id: pm.channexRoomId,
-                parent_rate_plan_id: pm.ratePlanId,
-                rate_mode: rateMode,
-                currency,
-                sell_mode: parentPlan?.attributes?.sell_mode || 'per_room',
-                meal_type: parentPlan?.attributes?.meal_type || 'none',
-                inherit_rate: true,
-                inherit_closed_to_arrival: true,
-                inherit_closed_to_departure: true,
-                inherit_stop_sell: true,
-                inherit_max_stay: true,
-                inherit_min_stay_arrival: false,
-                inherit_min_stay_through: false,
-                min_stay_through: minNights,
-                min_stay_arrival: 1,
-                options: derivedOptions
-            }, apiKey);
+            try {
+                const res = await ChannexClient.createRatePlan(propId, {
+                    title,
+                    room_type_id: roomTypeId,
+                    parent_rate_plan_id: pm.ratePlanId,
+                    rate_mode: rateMode,
+                    currency,
+                    sell_mode: parentPlan.attributes?.sell_mode || 'per_room',
+                    meal_type: parentPlan.attributes?.meal_type || 'none',
+                    inherit_rate: true,
+                    inherit_closed_to_arrival: true,
+                    inherit_closed_to_departure: true,
+                    inherit_stop_sell: true,
+                    inherit_max_stay: true,
+                    inherit_min_stay_arrival: false,
+                    inherit_min_stay_through: false,
+                    min_stay_through: minNights,
+                    min_stay_arrival: 1,
+                    options: derivedOptions
+                }, apiKey);
 
-            if (res?.data) {
-                window.channexDerivedPlans.push(res.data);
-                created++;
+                if (res?.data) {
+                    window.channexDerivedPlans.push(res.data);
+                    created++;
+                }
+            } catch (itemErr) {
+                console.error(`[Create Derived LOS Error] ${pm.pmsCategory} (${pm.ratePlanId}):`, itemErr);
+                errors.push(`${pm.pmsCategory}: ${itemErr.message}`);
             }
         }
 
-        if (typeof window.savePropertyToDatabase === 'function') {
-            await window.savePropertyToDatabase(false);
+        const missingCats = Array.from(new Set(
+            (window.channexMap || []).map(m => m.pmsCategory).filter(c => c && !coveredCats.has(c))
+        ));
+
+        if (created > 0 || skippedStale > 0) {
+            if (typeof window.savePropertyToDatabase === 'function') {
+                await window.savePropertyToDatabase(false);
+            }
+            renderStep3UnifiedMapping();
         }
-        renderStep3UnifiedMapping();
-        customAlert("Success", `Created & saved ${created} derived ${tierLabel} rate plan(s) (-${discountPct}%, Min ${minNights} nights).`);
+
+        const extraNotes = [];
+        if (skippedDup > 0) extraNotes.push(`${skippedDup} existing skipped`);
+        if (skippedStale > 0) extraNotes.push(`${skippedStale} stale mapping(s) cleaned`);
+        const missingNote = missingCats.length > 0
+            ? `\n\nRooms skipped (no ${targetChannel} ${targetPolicy} base plan mapped): ${missingCats.join(', ')}`
+            : '';
+
+        if (errors.length > 0) {
+            return customAlert(
+                created > 0 ? "Partially Created" : "Creation Failed",
+                `${created > 0 ? `Created & saved ${created} derived plan(s). ` : ''}${extraNotes.length ? `(${extraNotes.join(', ')})\n\n` : ''}${errors.join('\n')}${missingNote}`
+            );
+        }
+
+        customAlert(
+            "Success",
+            `Created & saved ${created} derived ${tierLabel} rate plan(s) (-${discountPct}%, Min ${minNights} nights)${extraNotes.length ? ` (${extraNotes.join(', ')})` : ''}.${missingNote}`
+        );
     } catch (err) {
         console.error("[Create Derived LOS Error]:", err);
         customAlert("Creation Failed", err.message);
