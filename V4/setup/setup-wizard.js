@@ -3,10 +3,12 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { auth, db, appId } from '../core/config.js';
+import { auth, db, appId, functions } from '../core/config.js';
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 import { customAlert } from '../core/ui-dialogs.js';
+import { getLocalYMD } from '../core/dates.js';
 import { loadPropertiesCatalog, toCanonicalPropId, getActivePropertyId, parseChannexList, serializeChannexList } from '../core/properties.js';
 
 import {
@@ -293,13 +295,24 @@ export async function savePropertyToDatabase(notify = true) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'pricing', `master_${propId}`), pricingUpdatePayload, { merge: true });
         renderHealthAuditBanner('setup-health-banner', 'setup');
 
+        window.hotelRooms = compiled.filter(r => !r.inactive);
         window.currentPropertyConfig = { ...propData };
 
-        if (propData.channex.apiKey && propData.channex.propId && typeof window.triggerAutoSync === 'function') {
-            const todayStr = new Date().toISOString().split('T')[0];
-            const futureDate = new Date();
-            futureDate.setDate(futureDate.getDate() + 90);
-            window.triggerAutoSync(todayStr, futureDate.toISOString().split('T')[0]);
+        // Setup page does not load live bookings (window.staff), so never push client-side availability from here.
+        // Delegate any post-save availability refresh to server-side channexDeltaSync which reads live Firestore bookings.
+        if (propData.channex.apiKey && propData.channex.propId && (propData.channexMap || []).length > 0 && functions) {
+            try {
+                const today = new Date();
+                const futureDate = new Date(today.getTime() + (90 * 86400000));
+                const syncFn = httpsCallable(functions, 'channexDeltaSync');
+                syncFn({
+                    propId,
+                    checkIn: getLocalYMD(today),
+                    checkOut: getLocalYMD(futureDate)
+                }).catch(err => console.warn('[Setup Server Availability Sync Notice]:', err?.message || err));
+            } catch (syncErr) {
+                console.warn('[Setup Server Availability Sync Notice]:', syncErr?.message || syncErr);
+            }
         }
 
         if (notify) customAlert("Saved", `Property configuration for "${propData.name}" saved and backed up.`);

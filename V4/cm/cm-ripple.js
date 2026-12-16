@@ -18,13 +18,13 @@ export function applyMath(baseVal, type, modifier, isReverse = false) {
     let res = val;
     if (type === '=' || type === 'sync') res = val;
     else if (!isReverse) {
-        if (type === '+' || type === 'add') res = Math.max(0, val + mod);
-        if (type === '-' || type === 'sub') res = Math.max(0, val - mod);
+        if (type === '+' || type === '+$' || type === 'add') res = Math.max(0, val + mod);
+        if (type === '-' || type === '-$' || type === 'sub') res = Math.max(0, val - mod);
         if (type === '+%' || type === 'add_pct') res = val * (1 + (mod / 100));
         if (type === '-%' || type === 'sub_pct') res = Math.max(0, val * (1 - (mod / 100)));
     } else {
-        if (type === '+' || type === 'add') res = Math.max(0, val - mod);
-        if (type === '-' || type === 'sub') res = Math.max(0, val + mod);
+        if (type === '+' || type === '+$' || type === 'add') res = Math.max(0, val - mod);
+        if (type === '-' || type === '-$' || type === 'sub') res = Math.max(0, val + mod);
         if (type === '+%' || type === 'add_pct') res = val / (1 + (mod / 100));
         if (type === '-%' || type === 'sub_pct') res = Math.max(0, val * (1 - (mod / 100)));
     }

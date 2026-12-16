@@ -118,7 +118,7 @@ export function registerDynamicChannels(channelList = []) {
         if (!code || code === 'DEF' || code === 'WEB') return;
         dynamicMap[code] = title;
         if (!CHANNELS[code]) {
-            const entry = { code, name: title, label: title, sub: 'Channex Channel', isBase: false };
+            const entry = { code, name: title, label: title, sub: 'Connected Channel', isBase: false };
             CHANNELS[code] = entry;
             CANONICAL_OTA_LIST.push(entry);
         }

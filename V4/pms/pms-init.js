@@ -6,6 +6,7 @@
 import { mountNav } from '../core/nav.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
 import { toCanonicalPropId, toDisplayPropKey, resolveCanonicalRoomId, resolveHotelRoom, getRoomDisplayName, matchesRoom, tokenizeRoom, tokensMatch } from '../core/properties.js';
+import { triggerAutoSync as clientTriggerAutoSync } from '../channex.js';
 import { getPaid, getDue } from '../core/money.js';
 import { normalizePaymentMethods } from '../setup/setup-profile.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -167,10 +168,9 @@ window.syncPropertyUrl = propId => {
     window.updateNavLinks(shortKey);
 };
 
-window.triggerAutoSync = async (overrideIn = null, overrideOut = null, roomTypesArg = null) => {
-    if (window.channexConfig && window.channexConfig.apiKey) {
+window.triggerAutoSync = async (overrideIn = null, overrideOut = null, roomTypesArg = null, optimisticRecord = null, deletedId = null) => {
+    if (window.channexConfig && window.channexConfig.apiKey && Array.isArray(window.channexMap) && window.channexMap.length > 0) {
         try {
-            const syncFn = httpsCallable(functions, 'channexDeltaSync');
             const cIn = overrideIn || $('check-in')?.value || getLocalYMD(new Date());
             const cOut = overrideOut || $('check-out')?.value || cIn;
             let rTypes = roomTypesArg;
@@ -180,14 +180,20 @@ window.triggerAutoSync = async (overrideIn = null, overrideOut = null, roomTypes
                 const types = new Set();
                 rL.forEach(rid => {
                     const hr = resolveHotelRoom(rid, hotelRooms);
-                    if (hr && hr.type) types.add(hr.type);
+                    const cat = hr?.category || hr?.type;
+                    if (cat) types.add(cat);
                 });
                 if (bType) types.add(bType);
                 rTypes = Array.from(types);
             }
-            syncFn({ propId: currentPropertyId, checkIn: cIn, checkOut: cOut, roomTypes: rTypes });
+            window.hotelRooms = hotelRooms;
+            window.roomTypes = roomTypes;
+            window.staff = staff;
+            window.currentPropertyId = currentPropertyId;
+            return await clientTriggerAutoSync(cIn, cOut, rTypes, optimisticRecord, deletedId);
         } catch (e) { console.warn("Delta Sync Failed:", e); }
     }
+    return null;
 };
 
 // --------------------------------------------------------------------------
@@ -351,6 +357,7 @@ export const loadPropertyConfig = async () => {
             window.eventDates = fmpDates;
             window.propertyOtaMap = propToLoad.otaMap || [];
             window.channexConfig = propToLoad.channex || {};
+            window.channexMap = propToLoad.channexMap || [];
             window.enableEventRates = propToLoad.enableEventRates !== undefined
                 ? !!propToLoad.enableEventRates
                 : ((propToLoad.events || []).length > 0);

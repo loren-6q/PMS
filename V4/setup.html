@@ -450,30 +450,87 @@
             <!-- Connection Card (Amber Accent Stripe) -->
             <div class="setup-card setup-card-amber">
                 <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-chan-creds', 'chev-chan-creds')">
-                    <h2 class="setup-card-title text-amber-950">
-                        <i data-lucide="key-round" class="text-amber-600" size="15"></i> Channel Manager Connection
-                    </h2>
+                    <div>
+                        <h2 class="setup-card-title text-amber-950">
+                            <i data-lucide="key-round" class="text-amber-600" size="15"></i> Distribution Engine Connection
+                        </h2>
+                        <span class="setup-card-subtitle">Connect your property to sync rooms, rates, availability, and OTA channels.</span>
+                    </div>
                     <i data-lucide="chevron-down" id="chev-chan-creds" size="14" class="text-amber-700 transition-transform"></i>
                 </div>
 
-                <div id="sec-chan-creds" class="p-3 grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                <div id="sec-chan-creds" class="p-3 grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
                     <div>
-                        <label class="label-base">Channex API Key</label>
+                        <label class="label-base">Distribution API Key</label>
                         <input type="password" id="chan-api-key" placeholder="Enter API key..." class="table-input font-mono">
                     </div>
                     <div>
-                        <label class="label-base">Channex Property ID</label>
+                        <label class="label-base">Distribution Property ID</label>
                         <input type="text" id="chan-prop-id" placeholder="UUID e.g. be74cdc9-..." class="table-input font-mono">
                     </div>
                     <div class="flex items-end">
                         <button type="button" onclick="window.fetchChannexData()" class="btn-setup-continue w-full justify-center !py-1 !text-[10px]">
-                            Fetch Channex Data
+                            <i data-lucide="refresh-cw" size="12"></i> Sync Rooms &amp; Rates
                         </button>
                     </div>
                     <div class="flex items-end">
                         <button type="button" onclick="window.openCreateRatePlanModal('rooms')" class="btn-setup-save w-full justify-center !py-1 !text-[10px]">
-                            + Create & Push Rooms / Rates
+                            + Create Rooms / Rates
                         </button>
+                    </div>
+                    <div class="flex items-end">
+                        <button type="button" onclick="window.openChannexMappingIframe('/channels', true)" data-tip="setup.simpleMarkup" class="w-full justify-center py-1 px-2.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-[10px] flex items-center gap-1 cursor-pointer shadow-2xs transition-colors">
+                            <i data-lucide="percent" size="12"></i> Simple % Markup
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 3 Guided Workflow (Quick Start vs Advanced Power-Ups) -->
+            <div class="setup-card border-indigo-200" data-tip="setup.step3Guide">
+                <div class="setup-card-header cursor-pointer bg-indigo-50/70" onclick="window.toggleCardSection('sec-step3-guide', 'chev-step3-guide')">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="setup-card-title text-indigo-950">
+                            <i data-lucide="compass" size="14" class="text-indigo-600"></i> Setup Guide: Quick Start vs. Advanced Channel Plans
+                        </h3>
+                        <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[8.5px] font-black uppercase">Start Here</span>
+                    </div>
+                    <i data-lucide="chevron-down" id="chev-step3-guide" size="14" class="text-indigo-700 transition-transform"></i>
+                </div>
+
+                <div id="sec-step3-guide" class="p-3 grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px] bg-white">
+                    <div class="p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200 space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-black uppercase text-[10px] text-emerald-900 flex items-center gap-1">
+                                <i data-lucide="zap" size="12" class="text-emerald-600"></i> Quick Start (Recommended for Most Properties)
+                            </span>
+                            <button type="button" onclick="window.openChannexMappingIframe('/channels', true)" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-[9px] cursor-pointer">
+                                Simple % Markup &rarr;
+                            </button>
+                        </div>
+                        <ol class="list-decimal list-inside space-y-1 text-slate-700 font-semibold leading-snug">
+                            <li><strong>Pair Rooms:</strong> Link each Step 2 category below (or click <strong>+ Create Rooms / Rates &rarr; Room Types</strong>).</li>
+                            <li><strong>Add Core Plans:</strong> Create basic <strong>Non-Refundable</strong> &amp; <strong>Refundable</strong> (Default) plans for each room.</li>
+                            <li><strong>Weekly / Monthly (Optional):</strong> Use <strong>Derived Plans</strong> below for automatic 7+ or 28+ night discounts.</li>
+                            <li><strong>Map Channels &amp; Flat Markups:</strong> Click <strong>Simple % Markup</strong> to connect OTAs and apply flat % markups (e.g. +10% on Expedia).</li>
+                        </ol>
+                    </div>
+
+                    <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                        <span class="font-black uppercase text-[10px] text-slate-800 flex items-center gap-1">
+                            <i data-lucide="sliders-horizontal" size="12" class="text-indigo-600"></i> Advanced Power-Ups (Optional)
+                        </span>
+                        <ul class="space-y-1 text-slate-600 font-semibold leading-snug">
+                            <li data-tip="setup.advancedChannelPlans">
+                                <span class="font-black text-amber-800">Dedicated Channel Plans ([BDC], [EXP]):</span> Only create dedicated plans for channels where you run <strong>Deals &amp; Promos</strong> and want automatic <strong>Promo Compensation</strong> (increase prices to compensate for discounts), or channel-specific <strong>Stop/Min-Stay</strong> rules. Otherwise, click the <strong>Simple % Markup</strong> button.
+                            </li>
+                            <li data-tip="setup.advancedEventPlans">
+                                <span class="font-black text-pink-800">Event Rate Plans (Event):</span> Create Event Non-Ref / Ref plans only if you turn ON <strong>Seasonal / Event Curves</strong> in Step 4.
+                            </li>
+                            <li data-tip="setup.ghostRoom">
+                                <span class="font-black text-indigo-800">Ghost Rooms:</span> Mirror a room type inside <em>+ Create Rooms / Rates</em> if an OTA needs a separate listing sharing the same beds.
+                            </li>
+                        </ul>
                     </div>
                 </div>
             </div>
@@ -484,49 +541,104 @@
 
         <!-- STEP 4: PRICING RULES & CURVES -->
         <section id="step-content-4" class="space-y-2.5 flex-1 overflow-y-auto hidden">
-            <!-- Base Rate Anchors Card (Blue Accent Stripe) -->
-            <div class="setup-card setup-card-blue">
-                <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-anchors', 'chev-price-anchors')">
-                    <div>
-                        <h2 class="setup-card-title text-indigo-950">
-                            <i data-lucide="anchor" size="15" class="text-indigo-600"></i> Base Rate Anchors & Master Channel
-                        </h2>
-                        <span class="setup-card-subtitle">The master channel receives the exact price typed on the calendar (1:1 baseline).</span>
+            <!-- Step 4 Essentials vs Optional Banner -->
+            <div class="px-3 py-2 rounded-lg bg-indigo-50/80 border border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs" data-tip="setup.step4Essentials">
+                <div class="flex items-center gap-2">
+                    <i data-lucide="sparkles" size="14" class="text-indigo-600 shrink-0"></i>
+                    <span class="font-bold text-indigo-950">
+                        <strong>Simple Setup:</strong> Set your Refundable Markup &amp; use <strong>Simple % Markup</strong> for channels (no extra plans needed).
+                        <span class="font-semibold text-slate-600">Room Price Linking, Promo-Compensated Channel Overrides, and Event Curves below are optional.</span>
+                    </span>
+                </div>
+            </div>
+
+            <!-- ESSENTIALS ROW: Refundable Markups & Channel Markups -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                <!-- Refundable Markups & Quick-Fill (Green Accent Stripe) -->
+                <div class="setup-card setup-card-green" data-tip="setup.refundableMarkups">
+                    <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-markup', 'chev-price-markup')">
+                        <div>
+                            <h3 class="setup-card-title text-emerald-950">Refundable Markups &amp; Quick-Fill</h3>
+                            <span class="setup-card-subtitle">Core defaults used across all rate plans and matrix shortcuts.</span>
+                        </div>
+                        <i data-lucide="chevron-down" id="chev-price-markup" size="14" class="text-emerald-700 transition-transform"></i>
                     </div>
-                    <i data-lucide="chevron-down" id="chev-price-anchors" size="14" class="text-indigo-600 transition-transform"></i>
+
+                    <div id="sec-price-markup" class="p-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+                        <div>
+                            <label class="label-base">Standard Dates</label>
+                            <div class="flex items-center gap-1.5">
+                                <input type="number" id="rule-std-ref" value="25" min="0" max="100" class="table-input !w-16 font-black text-center">
+                                <span class="font-bold text-slate-600 text-[11px]">% above Non-Ref</span>
+                            </div>
+                        </div>
+
+                        <div id="evt-ref-row">
+                            <label class="label-base text-pink-800">Event / Peak (If Enabled)</label>
+                            <div class="flex items-center gap-1.5">
+                                <input type="number" id="rule-evt-ref" value="25" min="0" max="100" class="table-input table-input-pink !w-16 text-center">
+                                <span class="font-bold text-pink-900 text-[11px]">% above EVT NR</span>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="label-base text-indigo-700">Quick Fill-Right (Ctrl+&rarr;)</label>
+                            <select id="rule-fill-right-days" class="table-input font-bold">
+                                <option value="7">7 Days (1 Week)</option>
+                                <option value="14">14 Days (2 Weeks)</option>
+                                <option value="30">30 Days (1 Month)</option>
+                                <option value="90">90 Days (3 Months)</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
 
-                <div id="sec-price-anchors" class="p-3 grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
-                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
-                        <label class="label-base text-indigo-700">Master Anchor Channel</label>
-                        <select id="rule-master-driver" class="table-input font-bold"></select>
+                <!-- Channel Markups: Simple Default vs Advanced Dedicated Overrides (Amber Accent Stripe) -->
+                <div class="setup-card setup-card-amber" data-tip="setup.channelMarkups">
+                    <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-channels', 'chev-price-channels')">
+                        <div>
+                            <h3 class="setup-card-title text-amber-950">Channel Markups</h3>
+                            <span class="setup-card-subtitle">Use built-in Simple % Markup by default, or add Promo-Compensated channel overrides.</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="event.stopPropagation(); window.openChannexMappingIframe('/channels', true)" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[9.5px] uppercase cursor-pointer flex items-center gap-1">
+                                <i data-lucide="percent" size="11"></i> Simple % Markup
+                            </button>
+                            <button type="button" onclick="event.stopPropagation(); window.addVerifiedChannelRule()" class="btn-setup-add btn-setup-add-amber">
+                                + Add Override
+                            </button>
+                            <i data-lucide="chevron-down" id="chev-price-channels" size="14" class="text-amber-700 transition-transform"></i>
+                        </div>
                     </div>
-                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
-                        <label class="label-base text-indigo-700">Dorm Master Room Anchor</label>
-                        <select id="anchor-dorm-select" class="table-input font-bold"></select>
-                    </div>
-                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
-                        <label class="label-base text-indigo-700">Private Master Room Anchor</label>
-                        <select id="anchor-private-select" class="table-input font-bold"></select>
-                    </div>
-                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
-                        <label class="label-base text-indigo-700">Quick Fill-Right (Ctrl+→)</label>
-                        <select id="rule-fill-right-days" class="table-input font-bold">
-                            <option value="7">7 Days (1 Week)</option>
-                            <option value="14">14 Days (2 Weeks)</option>
-                            <option value="30">30 Days (1 Month)</option>
-                            <option value="90">90 Days (3 Months)</option>
-                        </select>
+
+                    <div id="sec-price-channels" class="p-3 space-y-2 text-xs">
+                        <div class="p-2 rounded bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-2 text-[10.5px]">
+                            <span class="text-slate-700 font-semibold leading-snug">
+                                <strong class="text-indigo-900">Simple Flat Markup (Default):</strong> Need a flat % adjustment (like +10% on Expedia)? Click <strong>Simple % Markup</strong>—works automatically with your Default plans.
+                            </span>
+                        </div>
+                        <div class="pt-0.5">
+                            <div class="text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                                Advanced: Dedicated Plan Overrides &amp; Promo Compensation (Only for channels with dedicated plans in Step 3)
+                            </div>
+                            <div id="channel-rules-container" class="space-y-1"></div>
+                        </div>
                     </div>
                 </div>
             </div>
 
-            <!-- Bidirectional Room Pricing Links (Purple Accent Stripe) -->
-            <div class="setup-card setup-card-purple">
+            <!-- OPTIONAL ADVANCED 1: Bidirectional Room Pricing Links (Purple Accent Stripe) -->
+            <div class="setup-card setup-card-purple" data-tip="setup.priceLinking">
                 <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-links', 'chev-price-links')">
-                    <h3 class="setup-card-title text-purple-950">
-                        <i data-lucide="link" size="15" class="text-purple-600"></i> Bidirectional Pricing Links
-                    </h3>
+                    <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h3 class="setup-card-title text-purple-950">
+                                <i data-lucide="link" size="15" class="text-purple-600"></i> Bidirectional Room Price Linking
+                            </h3>
+                            <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-300 text-[8.5px] font-black uppercase">Optional &bull; Skip for Manual Pricing</span>
+                        </div>
+                        <span class="setup-card-subtitle">Link rooms to an Anchor room so updating one room ripples prices across others—or skip to price each room independently.</span>
+                    </div>
                     <div class="flex items-center gap-2">
                         <button type="button" onclick="event.stopPropagation(); window.addRelationshipRow()" class="btn-setup-add btn-setup-add-indigo">
                             + Add Link Rule
@@ -553,62 +665,45 @@
                 </div>
             </div>
 
-            <!-- Refundable Markups & Channel Adjustments -->
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                <!-- Refundable Markups (Green Accent Stripe) -->
-                <div class="setup-card setup-card-green">
-                    <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-markup', 'chev-price-markup')">
-                        <h3 class="setup-card-title text-emerald-950">Refundable Rate Markups</h3>
-                        <i data-lucide="chevron-down" id="chev-price-markup" size="14" class="text-emerald-700 transition-transform"></i>
-                    </div>
-
-                    <div id="sec-price-markup" class="p-3 flex flex-wrap items-center gap-4 text-xs">
-                        <div class="flex-1 min-w-[130px]">
-                            <label class="label-base">Standard Dates</label>
-                            <div class="flex items-center gap-1.5">
-                                <input type="number" id="rule-std-ref" value="25" min="0" max="100" class="table-input !w-16 font-black text-center">
-                                <span class="font-bold text-slate-600 text-[11px]">% above Non-Ref</span>
-                            </div>
+            <!-- OPTIONAL ADVANCED 2: Master Anchors & Baseline Channel (Blue Accent Stripe) -->
+            <div class="setup-card setup-card-blue" data-tip="setup.roomAnchors">
+                <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-anchors', 'chev-price-anchors')">
+                    <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h2 class="setup-card-title text-indigo-950">
+                                <i data-lucide="anchor" size="15" class="text-indigo-600"></i> Master Room Anchors &amp; Baseline Channel
+                            </h2>
+                            <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-300 text-[8.5px] font-black uppercase">Optional &bull; Used by Linking &amp; Event Curves</span>
                         </div>
-
-                        <div id="evt-ref-row" class="flex-1 min-w-[130px]">
-                            <label class="label-base text-pink-800">Event / Peak</label>
-                            <div class="flex items-center gap-1.5">
-                                <input type="number" id="rule-evt-ref" value="25" min="0" max="100" class="table-input table-input-pink !w-16 text-center">
-                                <span class="font-bold text-pink-900 text-[11px]">% above EVT Non-Ref</span>
-                            </div>
-                        </div>
+                        <span class="setup-card-subtitle">Designates your driver channel (1:1 baseline) and primary Dorm/Private Anchor rooms for automated Curves &amp; Bulk Updates.</span>
                     </div>
+                    <i data-lucide="chevron-down" id="chev-price-anchors" size="14" class="text-indigo-600 transition-transform"></i>
                 </div>
 
-                <!-- Sales Channel Adjustments (Amber Accent Stripe) -->
-                <div class="setup-card setup-card-amber">
-                    <div class="setup-card-header cursor-pointer" onclick="window.toggleCardSection('sec-price-channels', 'chev-price-channels')">
-                        <div>
-                            <h3 class="setup-card-title text-amber-950">Sales Channel Adjustments</h3>
-                            <span class="setup-card-subtitle">DEFAULT feeds standard OTAs; DIRECT is for direct engine.</span>
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <button type="button" onclick="event.stopPropagation(); window.addVerifiedChannelRule()" class="btn-setup-add btn-setup-add-amber">
-                                + Add Channel
-                            </button>
-                            <i data-lucide="chevron-down" id="chev-price-channels" size="14" class="text-amber-700 transition-transform"></i>
-                        </div>
+                <div id="sec-price-anchors" class="p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200" data-tip="setup.masterDriver">
+                        <label class="label-base text-indigo-700">Master Anchor Channel (1:1)</label>
+                        <select id="rule-master-driver" class="table-input font-bold"></select>
                     </div>
-
-                    <div id="sec-price-channels" class="p-3 space-y-1 text-xs">
-                        <div id="channel-rules-container" class="space-y-1"></div>
+                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
+                        <label class="label-base text-indigo-700">Dorm Master Room Anchor</label>
+                        <select id="anchor-dorm-select" class="table-input font-bold"></select>
+                    </div>
+                    <div class="bg-slate-50 p-2.5 rounded border border-slate-200">
+                        <label class="label-base text-indigo-700">Private Master Room Anchor</label>
+                        <select id="anchor-private-select" class="table-input font-bold"></select>
                     </div>
                 </div>
             </div>
 
-            <!-- Seasonal & Event Curve Panel -->
-            <div class="setup-card">
+            <!-- OPTIONAL ADVANCED 3: Seasonal & Event Curve Panel -->
+            <div class="setup-card" data-tip="setup.eventCurves">
                 <div class="setup-card-header">
-                    <div class="cursor-pointer flex items-center gap-1.5" onclick="window.toggleCardSection('event-curve-panel', 'chev-price-events')">
+                    <div class="cursor-pointer flex items-center gap-2 flex-wrap" onclick="window.toggleCardSection('event-curve-panel', 'chev-price-events')">
                         <h3 class="setup-card-title text-pink-950">
                             <i data-lucide="sparkles" size="15" class="text-pink-600"></i> Seasonal / Event Pricing Curves
                         </h3>
+                        <span class="px-1.5 py-0.2 rounded bg-pink-50 text-pink-800 border border-pink-200 text-[8.5px] font-black uppercase">Optional &bull; Advanced</span>
                         <i data-lucide="chevron-down" id="chev-price-events" size="14" class="text-pink-700 transition-transform"></i>
                     </div>
                     <label class="relative inline-flex items-center cursor-pointer">
@@ -932,13 +1027,13 @@
         </div>
     </div>
 
-    <!-- 7. Create & Push to Channex Modal -->
+    <!-- 7. Create & Publish Rooms / Rates Modal -->
     <div id="create-rate-plan-modal" class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 hidden" onclick="if(event.target === this) window.closeCreateRatePlanModal()">
         <div class="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-4 border border-slate-300 text-xs flex flex-col max-h-[90vh]">
             <!-- Header -->
             <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-200 shrink-0">
                 <h4 class="text-xs font-black uppercase text-slate-900 flex items-center gap-1.5">
-                    <i data-lucide="cloud-upload" size="15" class="text-indigo-600"></i> Create & Push to Channex
+                    <i data-lucide="cloud-upload" size="15" class="text-indigo-600"></i> Create &amp; Publish Rooms / Rates
                 </h4>
                 <button type="button" onclick="window.closeCreateRatePlanModal()" class="text-slate-400 hover:text-black cursor-pointer"><i data-lucide="x" size="16"></i></button>
             </div>
@@ -949,21 +1044,21 @@
                     1. Room Types (Step 2 Categories)
                 </button>
                 <button type="button" id="tab-btn-create-rates" onclick="window.switchCreateModalTab('rates')" class="flex-1 py-1.5 text-center font-bold text-[11px] uppercase border-b-2 border-transparent text-slate-500 hover:text-slate-800 cursor-pointer transition-colors">
-                    2. Rate Plans (Clone, Batch Suite & Custom)
+                    2. Rate Plans (Core, Advanced &amp; Custom)
                 </button>
             </div>
 
             <!-- PANE 1: ROOM TYPES PANE -->
             <div id="create-modal-pane-rooms" class="space-y-3 overflow-y-auto pr-0.5">
                 <p class="text-[11px] text-slate-500 font-semibold leading-relaxed">
-                    Select your Step 2 categories to create as official <strong>Room Types</strong> in Channex. Total units and occupancy are automatically compiled from your bed architecture rules.
+                    Select your Step 2 categories to create as sellable <strong>Room Types</strong> in your Distribution Engine. Total units and occupancy are automatically compiled from your bed architecture rules.
                 </p>
 
                 <div class="p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 space-y-1.5" data-tip="setup.ghostRoom">
                     <div class="flex items-center justify-between gap-2 flex-wrap">
                         <label class="flex items-center gap-1.5 font-black uppercase text-[10.5px] text-indigo-950 cursor-pointer">
                             <input type="checkbox" id="crp-ghost-mode" onchange="window.toggleGhostRoomMode(this.checked)" class="row-checkbox">
-                            <span>Make Ghost Room (Mirror Channex Room Type)</span>
+                            <span>Make Ghost Room (Mirror Room Type &bull; Optional)</span>
                         </label>
                         <div id="crp-ghost-prefix-wrap" class="hidden flex items-center gap-1.5">
                             <span class="text-[9.5px] font-black uppercase text-indigo-800">Title Prefix:</span>
@@ -971,13 +1066,13 @@
                         </div>
                     </div>
                     <p class="text-[10px] text-slate-600 font-semibold leading-snug">
-                        Creates a secondary mirror Room Type in Channex linked to your existing PMS room category—sharing live availability without adding extra rows to your PMS calendar.
+                        Creates a secondary mirror Room Type linked to your existing PMS room category—sharing live availability without adding extra rows to your PMS calendar.
                     </p>
                 </div>
 
                 <div>
                     <div class="flex items-center justify-between mb-1.5">
-                        <label class="label-base mb-0 font-black text-slate-800">Select Categories to Push:</label>
+                        <label class="label-base mb-0 font-black text-slate-800">Select Categories to Publish:</label>
                         <div class="flex gap-2 text-[9.5px] font-black uppercase text-indigo-700">
                             <button type="button" onclick="window.toggleAllTargetRoomTypes('unmapped')" class="hover:underline cursor-pointer">Unmapped Only</button>
                             <span>•</span>
@@ -995,7 +1090,7 @@
                     </button>
                     <button type="button" onclick="window.executeCreateAndPushRoomTypes()" class="btn-setup-continue">
                         <i data-lucide="door-closed" size="13"></i>
-                        <span>Push & Pair Room Types</span>
+                        <span>Publish &amp; Pair Room Types</span>
                     </button>
                 </div>
             </div>
@@ -1027,7 +1122,7 @@
                         </span>
                     </div>
                     <p class="text-[9.5px] text-slate-600 font-semibold leading-tight">
-                        Duplicates all plans attached to the source room and mirrors their Sales Channels & Policies.
+                        Duplicates all plans attached to the source room and mirrors their Sales Channels &amp; Policies.
                     </p>
                     <div class="flex items-center gap-2">
                         <select id="crp-clone-source" class="table-input font-bold text-xs flex-1">
@@ -1040,11 +1135,11 @@
                     </div>
                 </div>
 
-                <!-- OPTION B: BATCH CREATE COMMON OTA SUITE -->
+                <!-- OPTION B: QUICK-CREATE RATE PLANS (CORE VS ADVANCED) -->
                 <div class="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg space-y-1.5">
                     <div class="flex items-center justify-between">
                         <span class="text-[10px] font-black uppercase text-amber-950 flex items-center gap-1.5">
-                            <i data-lucide="layers" size="13" class="text-amber-600"></i> Option B: Batch Create Common OTA Suite
+                            <i data-lucide="layers" size="13" class="text-amber-600"></i> Option B: Batch Create Rate Plans (Core vs. Advanced)
                         </span>
                         <div class="flex gap-1.5 text-[9.5px] font-black uppercase text-amber-900">
                             <button type="button" onclick="window.toggleBatchPresetPlans(true)" class="hover:underline cursor-pointer">All</button>
@@ -1053,13 +1148,13 @@
                         </div>
                     </div>
                     <p class="text-[9.5px] text-slate-600 font-semibold leading-tight">
-                        Creates the checked rate plans in Channex formatted cleanly as <code>[OTA / Event] [Policy] [Room]</code>:
+                        Core <strong>Non-Refundable &amp; Refundable</strong> plans are pre-selected. Only create dedicated OTA plans for channels where you run <strong>Deals &amp; Promos</strong> (automatic Promo Compensation) or channel-specific Stop/Min-Stay rules; otherwise click <strong>Simple % Markup</strong> after creating core plans.
                     </p>
-                    <div id="crp-batch-plans-list" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-0.5"></div>
+                    <div id="crp-batch-plans-list" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-60 overflow-y-auto pr-0.5"></div>
                     <div class="pt-1.5 flex justify-end">
                         <button type="button" onclick="window.executeBatchCreateRatePlans()" class="btn-setup-save !py-1 !text-[10px]">
                             <i data-lucide="cloud-upload" size="12"></i>
-                            <span>Create & Push Selected Suite</span>
+                            <span>Create Selected Plans</span>
                         </button>
                     </div>
                 </div>

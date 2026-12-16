@@ -4,6 +4,7 @@
 // ==========================================================================
 
 import { getActivePropertyId } from './properties.js';
+import { getChannelByCode, resolveChannelCode } from './channels.js';
 
 function getDismissedStorageKey() {
     const propId = getActivePropertyId() || 'default';
@@ -63,17 +64,22 @@ export function runSystemHealthAudit() {
     const rMap = window.channexRateMap || [];
     const promos = window.promoRules || [];
 
-    // 1. Check Anchors
+    const isEventsOn = window.enableEventRates !== undefined
+        ? !!window.enableEventRates
+        : ((window.currentPropertyConfig?.events || []).length > 0);
+    const hasPriceLinking = rels.length > 0;
+
+    // 1. Check Anchors (only require missing anchors when Event Curves or Price Linking are used; always flag broken anchors)
     if (privCats.length > 0) {
-        if (!rules.anchorPrivate) {
+        if (!rules.anchorPrivate && (isEventsOn || hasPriceLinking)) {
             issues.push({
                 id: 'anchor_priv_missing',
                 severity: 'warn',
                 title: 'Private Master Anchor Not Set',
-                detail: 'Select a Private Master Room Anchor in Setup Step 4 so Curves and Bulk updates know which room drives private rates.',
+                detail: 'Select a Private Master Room Anchor in Setup Step 4 so Curves and Linked Pricing know which room drives private rates.',
                 step: 4
             });
-        } else if (!matchActiveCat(rules.anchorPrivate)) {
+        } else if (rules.anchorPrivate && !matchActiveCat(rules.anchorPrivate)) {
             issues.push({
                 id: `anchor_priv_broken_${rules.anchorPrivate}`,
                 severity: 'error',
@@ -85,15 +91,15 @@ export function runSystemHealthAudit() {
     }
 
     if (dormCats.length > 0) {
-        if (!rules.anchorDorm) {
+        if (!rules.anchorDorm && (isEventsOn || hasPriceLinking)) {
             issues.push({
                 id: 'anchor_dorm_missing',
                 severity: 'warn',
                 title: 'Dorm Master Anchor Not Set',
-                detail: 'Select a Dorm Master Room Anchor in Setup Step 4 so Curves and Bulk updates know which room drives dorm rates.',
+                detail: 'Select a Dorm Master Room Anchor in Setup Step 4 so Curves and Linked Pricing know which room drives dorm rates.',
                 step: 4
             });
-        } else if (!matchActiveCat(rules.anchorDorm)) {
+        } else if (rules.anchorDorm && !matchActiveCat(rules.anchorDorm)) {
             issues.push({
                 id: `anchor_dorm_broken_${rules.anchorDorm}`,
                 severity: 'error',
@@ -131,20 +137,20 @@ export function runSystemHealthAudit() {
         if (tMatch) linkedCats.add(tMatch.toLowerCase());
     });
 
-    if (activeCats.length > 1) {
+    if (hasPriceLinking && activeCats.length > 1) {
         const unlinked = activeCats.filter(c => !linkedCats.has(c.toLowerCase()));
         if (unlinked.length > 0) {
             issues.push({
                 id: `unlinked_cats_${unlinked.join('|')}`,
                 severity: 'warn',
                 title: `Unlinked Room Categor${unlinked.length > 1 ? 'ies' : 'y'}: ${unlinked.join(', ')}`,
-                detail: 'These rooms will not receive Ripple price updates when you edit an Anchor rate.',
+                detail: 'These rooms will not receive automatic Ripple price updates when you edit an Anchor rate.',
                 step: 4
             });
         }
     }
 
-    // 3. Check Channex Room & Rate Plan Mappings
+    // 3. Check Channel Room & Rate Plan Mappings
     if (window.channexConfig?.propId) {
         const mappedCats = new Set();
         cMap.forEach(m => {
@@ -154,7 +160,7 @@ export function runSystemHealthAudit() {
                 issues.push({
                     id: `cmap_stale_${m.pmsCategory}`,
                     severity: 'error',
-                    title: `Broken Channex Room Mapping: "${m.pmsCategory}"`,
+                    title: `Broken Channel Room Mapping: "${m.pmsCategory}"`,
                     detail: 'Mapped to a room category name that no longer exists in Step 2.',
                     step: 3
                 });
@@ -168,8 +174,8 @@ export function runSystemHealthAudit() {
             issues.push({
                 id: `cmap_unmapped_${unmappedCats.join('|')}`,
                 severity: 'warn',
-                title: `Unmapped Channex Room${unmappedCats.length > 1 ? 's' : ''}: ${unmappedCats.join(', ')}`,
-                detail: 'Availability and rates for unmapped categories will not sync to Channex.',
+                title: `Unmapped Channel Room${unmappedCats.length > 1 ? 's' : ''}: ${unmappedCats.join(', ')}`,
+                detail: 'Availability and rates for unmapped categories will not sync to connected channels.',
                 step: 3
             });
         }
@@ -180,7 +186,7 @@ export function runSystemHealthAudit() {
             issues.push({
                 id: `rplan_stale_${staleNames.join('|')}`,
                 severity: 'error',
-                title: `${orphanedPlans.length} Orphaned Channex Rate Plan(s)`,
+                title: `${orphanedPlans.length} Orphaned Channel Rate Plan(s)`,
                 detail: `Rate plans are still linked to renamed/deleted categories (${staleNames.join(', ')}).`,
                 step: 3
             });
@@ -220,6 +226,34 @@ export function runSystemHealthAudit() {
             title: `${badDerivedDefs.length} Weekly/Monthly Derived Plan(s) Inherit DEF Instead of OTA Rate`,
             detail: 'Derived plans linked to DEF skip channel markup & promo compensation, causing severe over-discounting. Switch Parent Plan from DEF to your OTA plan (e.g. BDC) in Setup Step 3 or CM → RATES → LOS.',
             step: 3
+        });
+    }
+
+    // 6. Check Channel Adjustments That Have Zero Mapped Rate Plans in Step 3
+    const hasChannexConfigured = !!(window.channexConfig?.propId || window.currentPropertyConfig?.channex?.propId || rMap.length > 0);
+    if (hasChannexConfigured) {
+        const mappedPlanChannels = new Set(
+            rMap
+                .filter(rp => rp && rp.ratePlanId && String(rp.policy || '').toLowerCase() !== 'ignore')
+                .map(rp => resolveChannelCode(rp.channel || rp.ratePlanTitle))
+        );
+        (rules.channelRules || []).forEach(cr => {
+            if (!cr) return;
+            const code = resolveChannelCode(cr.code || cr.name);
+            if (!code || code === 'DEF' || code === 'WEB') return;
+            const op = cr.op || 'sync';
+            const val = parseFloat(cr.val ?? cr.markupPct ?? 0) || 0;
+            if (op === 'sync' || val === 0) return;
+            if (!mappedPlanChannels.has(code)) {
+                const meta = getChannelByCode(code);
+                issues.push({
+                    id: `chan_rule_unmapped_${code}`,
+                    severity: 'warn',
+                    title: `${meta.name} (${op}${val}) Has No Dedicated Rate Plans`,
+                    detail: `Step 4 channel overrides only push to dedicated ${code} plans created in Step 3. For a simple flat % markup without dedicated plans, remove this rule and click Simple % Markup in Channel Mapping; or create ${code} rate plans in Step 3 for Promo Compensation and run Full Sync.`,
+                    step: 3
+                });
+            }
         });
     }
 

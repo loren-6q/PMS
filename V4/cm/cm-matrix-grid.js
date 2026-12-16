@@ -9,7 +9,7 @@ import { parseYMD, getLocalYMD, mNames } from '../core/dates.js';
 import { roundCurrency } from '../core/money.js';
 import { isOccupyingBooking, getRestrictionBadgeHtml } from '../core/occupancy.js';
 import { CHANNELS, CANONICAL_OTA_LIST, getChannelByCode, resolveChannelCode, isEventRatePlan } from '../core/channels.js';
-import { getClassifiedRooms, getRoomDisplayName, serializeChannexList } from '../core/properties.js';
+import { getClassifiedRooms, getRoomDisplayName, serializeChannexList, resolveHotelRoom, resolveRoomCategory, normalizeCatKey } from '../core/properties.js';
 import { customAlert } from '../core/ui-dialogs.js';
 import { rippleDay, applyMath, computeDynamicPlanRate, getNearestEvent } from './cm-ripple.js';
 import { ChannexClient } from '../channex.js';
@@ -350,33 +350,29 @@ export function hideCmTooltip() {
     if (tt) tt.classList.add('hidden');
 }
 
-const cleanBedId = id => String(id || '').trim().toUpperCase().replace(/[№#\-_:\s]/g, '');
+function resolveCategoryForInventory(rawCat, roomTypes) {
+    if (!rawCat || !Array.isArray(roomTypes) || roomTypes.length === 0) return '';
+    const canon = resolveRoomCategory(rawCat, roomTypes);
+    if (canon) return canon;
+    const normB = normalizeCatKey(rawCat);
+    if (!normB) return '';
+    return roomTypes.find(rt => {
+        const normRt = normalizeCatKey(rt);
+        if (!normRt) return false;
+        const escRt = normRt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escB = normB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|\\s)${escRt}(?:\\s|$|[a-z])`).test(normB)
+            || new RegExp(`(?:^|\\s)${escB}(?:\\s|$|[a-z])`).test(normRt);
+    }) || '';
+}
 
 export function calculateLiveInventory() {
     window.liveInventory = window.liveInventory || {};
-    const curProp = window.currentPropertyId;
+    const curProp = window.currentPropertyId ? (window.toCanonicalPropId ? window.toCanonicalPropId(window.currentPropertyId) : window.currentPropertyId) : '';
     const staffList = window.staff || [];
     const roomTypes = window.roomTypes || [];
     const totalRoomsByType = window.totalRoomsByType || {};
-
-    const roomLookup = new Map();
-    const regKey = (key, cat) => {
-        if (!key) return;
-        const up = String(key).trim().toUpperCase();
-        if (up && !roomLookup.has(up)) roomLookup.set(up, cat);
-        const cl = cleanBedId(up);
-        if (cl && !roomLookup.has(cl)) roomLookup.set(cl, cat);
-    };
-    (window.hotelRooms || []).forEach(hr => {
-        if (!hr || !hr.id) return;
-        const cat = hr.category || hr.type;
-        if (!cat) return;
-        regKey(hr.id, cat);
-        regKey(hr.name, cat);
-        regKey(getRoomDisplayName(hr, window.hotelRooms || []), cat);
-        if (Array.isArray(hr.aliases)) hr.aliases.forEach(a => regKey(a, cat));
-        if (Array.isArray(hr.legacyIds)) hr.legacyIds.forEach(a => regKey(a, cat));
-    });
+    const activeHotelRooms = (window.hotelRooms || []).filter(r => r && !r.inactive);
 
     const todayMs = parseYMD(getLocalYMD(new Date()));
     const startInput = document.getElementById('tape-start')?.value || getLocalYMD(new Date());
@@ -389,31 +385,43 @@ export function calculateLiveInventory() {
         window.liveInventory[dStr] = window.liveInventory[dStr] || {};
 
         const occupied = {};
-        roomTypes.forEach(rt => { occupied[rt] = 0; });
+        const occupiedBedSets = {};
+        roomTypes.forEach(rt => {
+            occupied[rt] = 0;
+            occupiedBedSets[rt] = new Set();
+        });
 
         if (Array.isArray(staffList)) {
             for (let j = 0; j < staffList.length; j++) {
                 const s = staffList[j];
-                if (!s) continue;
+                if (!s || s.isMockTest) continue;
 
-                const sProp = window.toCanonicalPropId ? window.toCanonicalPropId(s.property) : s.property;
+                const sProp = s.property ? (window.toCanonicalPropId ? window.toCanonicalPropId(s.property) : s.property) : '';
                 if (sProp && curProp && sProp !== curProp) continue;
 
                 const rawSlots = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : [""]);
-                const assignedSlots = rawSlots.filter(Boolean);
+                const assignedSlots = rawSlots.map(r => String(r || '').trim()).filter(Boolean);
                 const isUnassigned = assignedSlots.length === 0;
 
                 if (typeof isOccupyingBooking === 'function' && !isOccupyingBooking(s.status, !isUnassigned)) continue;
 
-                const cIn = s.checkIn;
-                const cOut = s.checkOut;
+                const cIn = s.checkIn || s.start;
+                const cOut = s.checkOut || s.end;
 
                 if (cIn && cOut && dStr >= cIn && dStr < cOut) {
+                    const fallbackCat = String(s.bookedType || s.category || s.roomType || '').trim();
+
                     assignedSlots.forEach(rId => {
-                        const up = String(rId).trim().toUpperCase();
-                        const cat = roomLookup.get(up) || roomLookup.get(cleanBedId(up)) || s.bookedType || s.category || s.roomType;
-                        if (cat) {
-                            const matchedRt = roomTypes.find(rt => rt.toLowerCase() === String(cat).toLowerCase());
+                        const hr = resolveHotelRoom(rId, activeHotelRooms);
+                        if (hr) {
+                            const matchedRt = resolveRoomCategory(hr.category || hr.type, roomTypes);
+                            if (matchedRt) {
+                                const hrKey = String(hr.id || '').trim().toUpperCase();
+                                if (hrKey) occupiedBedSets[matchedRt].add(hrKey);
+                                else occupied[matchedRt] = (occupied[matchedRt] || 0) + 1;
+                            }
+                        } else if (fallbackCat) {
+                            const matchedRt = resolveCategoryForInventory(fallbackCat, roomTypes);
                             if (matchedRt) {
                                 occupied[matchedRt] = (occupied[matchedRt] || 0) + 1;
                             }
@@ -421,16 +429,19 @@ export function calculateLiveInventory() {
                     });
 
                     const unassignedCount = Math.max(0, rawSlots.length - assignedSlots.length);
-                    if (unassignedCount > 0) {
-                        const fallbackCat = s.bookedType || s.category || s.roomType;
-                        if (fallbackCat) {
-                            const matchedRt = roomTypes.find(rt => rt.toLowerCase() === String(fallbackCat).toLowerCase());
-                            if (matchedRt) {
-                                const isDoubleDorm = /\b(double|queen|king|couple|2\s*pax)\b/i.test(`${matchedRt} ${fallbackCat}`);
+                    if (unassignedCount > 0 && fallbackCat) {
+                        const matchedRt = resolveCategoryForInventory(fallbackCat, roomTypes);
+                        if (matchedRt) {
+                            const isDormCat = matchedRt.toLowerCase().includes('dorm') || matchedRt.toLowerCase().includes('bed');
+                            if (assignedSlots.length > 0) {
+                                occupied[matchedRt] = (occupied[matchedRt] || 0) + unassignedCount;
+                            } else {
+                                const isDoubleDorm = isDormCat && /\b(double|queen|king|couple|2\s*pax)\b/i.test(`${matchedRt} ${fallbackCat}`);
                                 const perBedCap = isDoubleDorm ? 2 : 1;
-                                const unitDed = matchedRt.toLowerCase().includes('dorm')
-                                    ? Math.max(unassignedCount, Math.ceil((parseInt(s.pax || 1, 10) || 1) / perBedCap))
-                                    : unassignedCount;
+                                const slotUnits = (Array.isArray(s.rooms) && s.rooms.length > 1) ? s.rooms.length : (parseInt(s.unitCount, 10) || 0);
+                                const unitDed = slotUnits > 0
+                                    ? slotUnits
+                                    : (isDormCat ? Math.max(1, Math.ceil((parseInt(s.pax || 1, 10) || 1) / perBedCap)) : 1);
                                 occupied[matchedRt] = (occupied[matchedRt] || 0) + unitDed;
                             }
                         }
@@ -440,8 +451,10 @@ export function calculateLiveInventory() {
         }
 
         roomTypes.forEach(rt => {
-            const cap = totalRoomsByType[rt] || 0;
-            const occ = occupied[rt] || 0;
+            const cap = totalRoomsByType[rt] !== undefined
+                ? totalRoomsByType[rt]
+                : activeHotelRooms.filter(r => resolveRoomCategory(r.category || r.type, roomTypes) === rt).length;
+            const occ = (occupiedBedSets[rt]?.size || 0) + (occupied[rt] || 0);
             window.liveInventory[dStr][rt] = Math.max(0, cap - occ);
         });
     }
@@ -2007,7 +2020,7 @@ export async function saveLosPlanEditor() {
 
     if (kind === 'derived') {
         const apiKey = window.channexConfig?.apiKey;
-        if (!apiKey) return customAlert("Channex Not Configured", "Missing Channex API Key in Setup Step 3.");
+        if (!apiKey) return customAlert("Channel Sync Not Configured", "Missing Distribution API Key in Setup Step 3.");
 
         const dp = (window.channexDerivedPlans || []).find(p => p.id === planId);
         if (!dp) return;
@@ -2036,7 +2049,7 @@ export async function saveLosPlanEditor() {
             : [dp];
 
         try {
-            customAlert("Saving to Channex...", `Updating ${targets.length} derived plan(s)...`);
+            customAlert("Saving Derived Plans...", `Updating ${targets.length} derived plan(s)...`);
             for (const targetDp of targets) {
                 const tMeta = getDerivedPlanMeta(targetDp);
                 let nextParentId = tMeta.parentId;
@@ -2101,7 +2114,7 @@ export async function saveLosPlanEditor() {
             }
             closeLosPlanEditorModal();
             renderRateMatrix();
-            customAlert("Updated", `Saved ${targets.length} derived plan(s) to Channex (-${newDisc}%, ${newMin}+ nights).`);
+            customAlert("Updated", `Saved ${targets.length} derived plan(s) (-${newDisc}%, ${newMin}+ nights).`);
         } catch (err) {
             console.error("[Save Derived Plan Editor Error]:", err);
             customAlert("Update Failed", err.message);
