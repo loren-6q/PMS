@@ -210,8 +210,8 @@ async function hydratePricingFromCloud(activeProp = null) {
     };
 
     const mergedRules = {
-        ...(pData.pricingRules || {}),
-        ...(propConfig?.pricingRules || {})
+        ...parseIfJson(pData.pricingRules, {}),
+        ...parseIfJson(propConfig?.pricingRules, {})
     };
     mergedRules.masterDriver = resolveChannelCode(mergedRules.masterDriver || 'WEB');
     mergedRules.channelRules = normalizeChannelRules(mergedRules.channelRules);
@@ -289,11 +289,16 @@ export async function initCm() {
         window.channexRooms = parseChannexList(activeProp?.channexRooms);
         window.channexRatePlans = parseChannexList(activeProp?.channexRatePlans);
         window.channexMap = activeProp?.channexMap || [];
-        window.channexRateMap = (activeProp?.channexRateMap || []).map(rm => ({
-            ...rm,
-            channel: resolveChannelCode(rm.channel || rm.ratePlanTitle),
-            isLos: rm.isLos || /\b(weekly|monthly|long[-\s]?stay|los|\d+\+\s*(?:n|nt|nts|night|nights))\b/i.test(rm.ratePlanTitle || '')
-        }));
+        window.channexRateMap = (activeProp?.channexRateMap || []).map(rm => {
+            const rawChan = resolveChannelCode(rm.channel);
+            const titleChan = resolveChannelCode(rm.ratePlanTitle || 'DEF');
+            const effectiveChan = (rawChan && rawChan !== 'DEF') ? rawChan : (titleChan || 'DEF');
+            return {
+                ...rm,
+                channel: effectiveChan,
+                isLos: rm.isLos || /\b(weekly|monthly|long[-\s]?stay|los|\d+\+\s*(?:n|nt|nts|night|nights))\b/i.test(rm.ratePlanTitle || '')
+            };
+        });
         window.channexDerivedPlans = parseChannexList(activeProp?.channexDerivedPlans);
         window.promoRules = activeProp?.promoRules || [];
         window.dirtyDates = new Set();
@@ -344,12 +349,12 @@ export async function refreshChannexPlansForCm(silent = false) {
     const apiKey = window.channexConfig?.apiKey;
     const propId = window.channexConfig?.propId;
     if (!apiKey || !propId) {
-        if (!silent) customAlert("Channex Not Configured", "Add your Channex API Key & Property ID in Setup Step 3 first.");
+        if (!silent) customAlert("Channel Sync Not Configured", "Add your Distribution API Key & Property ID in Setup Step 3 first.");
         return;
     }
 
     try {
-        if (!silent) customAlert("Refreshing Rates...", "Fetching base and derived rate plans from Channex...");
+        if (!silent) customAlert("Refreshing Rates...", "Fetching base and derived rate plans from your Channel Engine...");
         const { rooms, ratePlans, derivedRatePlans, channels } = await ChannexClient.fetchPropertySetupData(propId, apiKey);
         window.channexRooms = rooms || [];
         window.channexRatePlans = ratePlans || [];
@@ -372,7 +377,7 @@ export async function refreshChannexPlansForCm(silent = false) {
 
         if (!silent) {
             customAlert(
-                "Channex Rates Refreshed",
+                "Rate Plans Refreshed",
                 `Loaded ${window.channexRatePlans.length} base plan(s) and ${window.channexDerivedPlans.length} derived plan(s). Check RATES → LOS to view derived Weekly/Monthly plans.`
             );
         }

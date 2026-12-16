@@ -18,13 +18,13 @@ export function applyMath(baseVal, type, modifier, isReverse = false) {
     let res = val;
     if (type === '=' || type === 'sync') res = val;
     else if (!isReverse) {
-        if (type === '+' || type === 'add') res = Math.max(0, val + mod);
-        if (type === '-' || type === 'sub') res = Math.max(0, val - mod);
+        if (type === '+' || type === '+$' || type === 'add') res = Math.max(0, val + mod);
+        if (type === '-' || type === '-$' || type === 'sub') res = Math.max(0, val - mod);
         if (type === '+%' || type === 'add_pct') res = val * (1 + (mod / 100));
         if (type === '-%' || type === 'sub_pct') res = Math.max(0, val * (1 - (mod / 100)));
     } else {
-        if (type === '+' || type === 'add') res = Math.max(0, val - mod);
-        if (type === '-' || type === 'sub') res = Math.max(0, val + mod);
+        if (type === '+' || type === '+$' || type === 'add') res = Math.max(0, val - mod);
+        if (type === '-' || type === '-$' || type === 'sub') res = Math.max(0, val + mod);
         if (type === '+%' || type === 'add_pct') res = val / (1 + (mod / 100));
         if (type === '-%' || type === 'sub_pct') res = Math.max(0, val * (1 - (mod / 100)));
     }
@@ -203,9 +203,13 @@ export function computeLosBreakdown(dateStr, room, ratePlan) {
     const isRefPolicy = (ratePlan.policy === 'ref' || ratePlan.policy === 'event-ref')
         || (/ref|refundable/i.test(ratePlan.ratePlanTitle || '') && !/non-?ref/i.test(ratePlan.ratePlanTitle || ''));
 
-    const rawBasePrice = (isEvtProduct && isEvents && roomObj.fmp !== undefined && roomObj.fmp !== "")
-        ? roomObj.fmp
-        : roomObj.std;
+    let rawBasePrice;
+    if (isEvtProduct) {
+        if (!isEvents) return null;
+        rawBasePrice = roomObj.fmp;
+    } else {
+        rawBasePrice = roomObj.std;
+    }
 
     if (rawBasePrice === undefined || rawBasePrice === "" || isNaN(parseFloat(rawBasePrice))) return null;
     const basePrice = parseFloat(rawBasePrice);
@@ -460,11 +464,11 @@ export function rippleDay(dateStr, startRoom, forceRipple = false) {
             nextVals.isOverride = nextVals.isOverride || {};
 
             if (isPeak) {
-                const basePrice = (curVals.std !== undefined && curVals.std !== "") ? curVals.std : curVals.fmp;
-                if (basePrice !== undefined && basePrice !== "") {
-                    const target = applyMath(basePrice, edge.typeFmp, edge.valFmp, edge.isReverse);
-                    if (forceRipple || !nextVals.isOverride.std) nextVals.std = target;
-                    if (forceRipple || !nextVals.isOverride.fmp) nextVals.fmp = target;
+                if ((forceRipple || !nextVals.isOverride.std) && curVals.std !== undefined && curVals.std !== "") {
+                    nextVals.std = applyMath(curVals.std, edge.typeFmp, edge.valFmp, edge.isReverse);
+                }
+                if ((forceRipple || !nextVals.isOverride.fmp) && curVals.fmp !== undefined && curVals.fmp !== "") {
+                    nextVals.fmp = applyMath(curVals.fmp, edge.typeFmp, edge.valFmp, edge.isReverse);
                 }
             } else {
                 if ((forceRipple || !nextVals.isOverride.std) && curVals.std !== undefined && curVals.std !== "") {

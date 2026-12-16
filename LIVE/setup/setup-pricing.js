@@ -84,6 +84,25 @@ export function renderPricingConfig() {
     renderRelationshipsTable(categories);
     renderChannelRulesList();
     renderEventPricingMatrix();
+
+    // Progressive disclosure: collapse optional Price Linking & Master Anchors on initial load when empty
+    const hasLinks = (window.masterPricing?.relationships || []).length > 0;
+    const linksSec = document.getElementById('sec-price-links');
+    const linksChev = document.getElementById('chev-price-links');
+    if (linksSec) {
+        linksSec.classList.toggle('hidden', !hasLinks);
+        linksSec.style.display = hasLinks ? '' : 'none';
+        if (linksChev) linksChev.style.transform = hasLinks ? 'rotate(0deg)' : 'rotate(-90deg)';
+    }
+
+    const hasAnchors = Boolean(rules.anchorDorm || rules.anchorPrivate || isEventsOn || hasLinks);
+    const anchorsSec = document.getElementById('sec-price-anchors');
+    const anchorsChev = document.getElementById('chev-price-anchors');
+    if (anchorsSec) {
+        anchorsSec.classList.toggle('hidden', !hasAnchors);
+        anchorsSec.style.display = hasAnchors ? '' : 'none';
+        if (anchorsChev) anchorsChev.style.transform = hasAnchors ? 'rotate(0deg)' : 'rotate(-90deg)';
+    }
 }
 
 export function renderMasterDriverSelect() {
@@ -196,6 +215,15 @@ export function addRelationshipRow() {
         anchor: categories[0] || '', target: categories[1] || categories[0] || '',
         type: '=', val: 0, typeFmp: '=', valFmp: 0
     });
+
+    const linksSec = document.getElementById('sec-price-links');
+    const linksChev = document.getElementById('chev-price-links');
+    if (linksSec) {
+        linksSec.classList.remove('hidden');
+        linksSec.style.display = '';
+        if (linksChev) linksChev.style.transform = 'rotate(0deg)';
+    }
+
     renderRelationshipsTable(categories);
 }
 
@@ -215,31 +243,49 @@ export function renderChannelRulesList() {
     window.pricingRules.channelRules = normalizeChannelRules(window.pricingRules.channelRules);
 
     const masterCode = window.pricingRules.masterDriver || 'WEB';
+    const mappedPlanChannels = new Set(
+        (window.channexRateMap || [])
+            .filter(rp => rp && rp.ratePlanId && String(rp.policy || '').toLowerCase() !== 'ignore')
+            .map(rp => resolveChannelCode(rp.channel || rp.ratePlanTitle))
+    );
 
     window.pricingRules.channelRules.forEach((cr, idx) => {
+        const code = resolveChannelCode(cr.code || cr.name);
         const isMaster = (cr.code === masterCode);
         const isBase = cr.code === 'DEF' || cr.code === 'DIR' || cr.code === 'WEB';
         const isLocked = isMaster || isBase;
+        const hasDedicatedPlans = !isBase && mappedPlanChannels.has(code);
+        const hasActiveOffset = !isLocked && cr.op !== 'sync' && (parseFloat(cr.val) || 0) !== 0;
+
+        let statusBadge = '';
+        if (!isBase && !isMaster) {
+            statusBadge = hasDedicatedPlans
+                ? '<span class="ml-1.5 text-[8px] bg-emerald-100 text-emerald-800 border border-emerald-200 font-black px-1.5 py-0.2 rounded uppercase">Dedicated Plans Active</span>'
+                : `<span class="ml-1.5 text-[8px] ${hasActiveOffset ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'} border font-black px-1.5 py-0.2 rounded uppercase">${hasActiveOffset ? 'Needs Step 3 Plans or Use Simple % Markup' : 'No Dedicated Plans'}</span>`;
+        }
 
         const row = document.createElement('div');
         row.className = "flex items-center justify-between p-1.5 px-2 bg-white border border-slate-200 rounded text-xs hover:bg-slate-50 transition-colors";
         row.innerHTML = `
-            <div>
-                <span class="font-black text-slate-800 text-xs">${cr.name}</span>
-                ${isMaster ? '<span class="ml-1 text-[8px] bg-indigo-100 text-indigo-700 font-black px-1.5 py-0.2 rounded uppercase">Master Driver (1:1)</span>' : ''}
+            <div class="min-w-0 pr-2">
+                <div class="flex items-center flex-wrap">
+                    <span class="font-black text-slate-800 text-xs">${cr.name}</span>
+                    ${isMaster ? '<span class="ml-1 text-[8px] bg-indigo-100 text-indigo-700 font-black px-1.5 py-0.2 rounded uppercase">Master Driver (1:1)</span>' : ''}
+                    ${statusBadge}
+                </div>
                 <span class="block text-[9px] text-slate-400 font-semibold uppercase">${cr.sub || cr.code}</span>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 shrink-0">
                 <select class="table-input font-bold text-[10px] !w-24 text-center cursor-pointer" onchange="window.updateChannelOp(${idx}, this.value, this)" ${isLocked ? 'disabled' : ''}>
                     <option value="sync" ${cr.op === 'sync' || isMaster ? 'selected' : ''}>SYNC (==)</option>
                     <option value="+%" ${cr.op === '+%' && !isMaster ? 'selected' : ''}>+ %</option>
                     <option value="-%" ${cr.op === '-%' && !isMaster ? 'selected' : ''}>- %</option>
-                    <option value="+$" ${cr.op === '+$' && !isMaster ? 'selected' : ''}>+ $</option>
-                    <option value="-$" ${cr.op === '-$' && !isMaster ? 'selected' : ''}>- $</option>
+                    <option value="+" ${(cr.op === '+' || cr.op === '+$') && !isMaster ? 'selected' : ''}>+ $</option>
+                    <option value="-" ${(cr.op === '-' || cr.op === '-$') && !isMaster ? 'selected' : ''}>- $</option>
                 </select>
                 <input type="number" class="table-input font-black text-center !w-16" value="${isMaster ? 0 : (cr.val || 0)}" oninput="window.pricingRules.channelRules[${idx}].val = parseFloat(this.value) || 0" ${isLocked || cr.op === 'sync' ? 'disabled' : ''}>
                 ${isLocked ? '<span class="w-4"></span>' : `
-                    <button type="button" onclick="window.deleteChannelRule(${idx})" class="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5 ml-1" title="Delete Channel">
+                    <button type="button" onclick="window.deleteChannelRule(${idx})" class="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5 ml-1" title="Delete Override">
                         <i data-lucide="trash-2" size="13"></i>
                     </button>
                 `}

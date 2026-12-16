@@ -17,7 +17,7 @@
 
 import { isOccupyingBooking } from './core/occupancy.js';
 import { parseYMD, getLocalYMD } from './core/dates.js';
-import { toCanonicalPropId, resolveRoomCategory } from './core/properties.js';
+import { toCanonicalPropId, resolveRoomCategory, resolveHotelRoom, normalizeCatKey } from './core/properties.js';
 import { isEventRatePlan, registerDynamicChannels } from './core/channels.js';
 import { customAlert } from './core/ui-dialogs.js';
 
@@ -81,7 +81,7 @@ export const ChannexClient = {
 
     async request(endpoint, options = {}, apiKey, isStaging = undefined, retries = 4, backoffMs = 1000) {
         const key = apiKey || window.channexConfig?.apiKey || localStorage.getItem('cm_master_channex_api_key');
-        if (!key) throw new Error("Channex API key is required.");
+        if (!key) throw new Error("Distribution API key is required.");
 
         const staging = typeof isStaging === 'boolean'
             ? isStaging
@@ -117,7 +117,7 @@ export const ChannexClient = {
                 if (!response.ok) {
                     const errTitle = json?.errors?.title || json?.message || response.statusText;
                     const errDetails = json?.errors?.details ? ` — ${JSON.stringify(json.errors.details)}` : '';
-                    throw new Error(`Channex Error (${response.status}): ${errTitle}${errDetails}`);
+                    throw new Error(`Channel Sync Error (${response.status}): ${errTitle}${errDetails}`);
                 }
                 return json;
             } catch (err) {
@@ -275,7 +275,7 @@ export const ChannexClient = {
             })
         }, apiKey, isStaging);
         const token = res?.data?.attributes?.token || res?.data?.token || res?.token;
-        if (!token) throw new Error("Could not obtain Channex one-time session token.");
+        if (!token) throw new Error("Could not obtain Channel Mapping one-time session token.");
         const host = this.getHost(
             typeof isStaging === 'boolean'
                 ? isStaging
@@ -411,55 +411,124 @@ export function compressDateEntries(entries) {
 // 3. PMS INVENTORY DEDUCTION (2-STEP BED + UNASSIGNED COUNTER)
 // --------------------------------------------------------------------------
 
+function matchesCategoryName(candidate, pmsCat, resolvedCat) {
+    const clean = String(candidate || '').trim().toLowerCase();
+    if (!clean) return false;
+    const rawTarget = String(pmsCat || '').trim().toLowerCase();
+    const resTarget = String(resolvedCat || '').trim().toLowerCase();
+    if (clean === rawTarget || (!!resTarget && clean === resTarget)) return true;
+
+    const normCand = normalizeCatKey(candidate);
+    if (!normCand) return false;
+    const normRaw = normalizeCatKey(pmsCat);
+    const normRes = normalizeCatKey(resolvedCat);
+    return (!!normRaw && normCand === normRaw) || (!!normRes && normCand === normRes);
+}
+
+function containsBoundedNorm(haystack, needle) {
+    if (!haystack || !needle) return false;
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$|[a-z])`).test(haystack)
+        || haystack.includes(` ${needle} `);
+}
+
+function matchesBookingCategory(bookingCat, pmsCat, resolvedCat) {
+    if (!bookingCat) return false;
+    const canonBookingCat = resolveRoomCategory(bookingCat);
+    if (matchesCategoryName(bookingCat, pmsCat, resolvedCat)
+        || (!!canonBookingCat && matchesCategoryName(canonBookingCat, pmsCat, resolvedCat))) {
+        return true;
+    }
+    if (canonBookingCat) return false;
+    const normB = normalizeCatKey(bookingCat);
+    const normRes = normalizeCatKey(resolvedCat || pmsCat);
+    const normRaw = normalizeCatKey(pmsCat);
+    return (!!normRes && (containsBoundedNorm(normB, normRes) || containsBoundedNorm(normRes, normB)))
+        || (!!normRaw && (containsBoundedNorm(normB, normRaw) || containsBoundedNorm(normRaw, normB)));
+}
+
+function getManualAvailOverride(overrides, pmsCat, rawCat) {
+    if (!overrides || typeof overrides !== 'object') return undefined;
+    const rawVal = overrides[`${pmsCat}_avail`] ?? (rawCat ? overrides[`${rawCat}_avail`] : undefined);
+    if (rawVal === undefined || rawVal === null || rawVal === '') return undefined;
+    const parsed = parseInt(rawVal, 10);
+    return isNaN(parsed) ? undefined : Math.max(0, parsed);
+}
+
 export function getPeakCategoryCapacity(pmsCat) {
+    const resolvedCat = resolveRoomCategory(pmsCat) || pmsCat;
     const activeBeds = (window.hotelRooms || []).filter(
-        r => !r.inactive && (r.type === pmsCat || r.category === pmsCat)
+        r => r && !r.inactive && matchesCategoryName(r.category || r.type, pmsCat, resolvedCat)
     );
     return activeBeds.length > 0 ? activeBeds.length : 1;
 }
 
-export function getNetAvailabilityForDate(pmsCat, dStr, peakCap) {
-    const staffList = window.staff || window.bookings || [];
-    const hotelRooms = (window.hotelRooms || []).filter(r => !r.inactive);
+export function getNetAvailabilityForDate(pmsCat, dStr, peakCap, staffOverride = null) {
+    const staffList = Array.isArray(staffOverride) ? staffOverride : (window.staff || window.bookings || []);
+    const hotelRooms = (window.hotelRooms || []).filter(r => r && !r.inactive);
     const curProp = toCanonicalPropId(window.currentPropertyId || '');
+    const resolvedCat = resolveRoomCategory(pmsCat) || pmsCat;
 
-    // 1. All physical beds/rooms mapped to this category
+    // 1. All physical beds/rooms mapped to this category (case/punctuation-insensitive)
     const categoryBedIds = new Set(
         hotelRooms
-            .filter(r => (r.type === pmsCat || r.category === pmsCat) && r.id)
+            .filter(r => matchesCategoryName(r.category || r.type, pmsCat, resolvedCat) && r.id)
             .map(r => String(r.id).trim().toUpperCase())
     );
 
-    const isDorm = pmsCat.toLowerCase().includes('dorm') || pmsCat.toLowerCase().includes('bed');
-    const pmsCatUpper = pmsCat.toUpperCase().trim();
+    const catLabel = String(resolvedCat || pmsCat || '');
+    const isDorm = catLabel.toLowerCase().includes('dorm') || catLabel.toLowerCase().includes('bed');
+    const pmsCatUpper = catLabel.toUpperCase().trim();
     const occupiedBedIds = new Set();
     let unassignedCount = 0;
 
     for (let i = 0; i < staffList.length; i++) {
         const s = staffList[i];
         if (!s || s.isMockTest) continue;
-        if (curProp && toCanonicalPropId(s.property) !== curProp) continue;
+        const sProp = s.property ? toCanonicalPropId(s.property) : '';
+        if (sProp && curProp && sProp !== curProp) continue;
 
         const cIn = s.checkIn || s.start;
         const cOut = s.checkOut || s.end;
         if (!cIn || !cOut || dStr < cIn || dStr >= cOut) continue;
 
-        const assignedRooms = (Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []))
-            .map(r => String(r || '').trim().toUpperCase())
+        const rawSlots = (Array.isArray(s.rooms) && s.rooms.length) ? s.rooms : (s.room ? [s.room] : ['']);
+        const assignedRooms = rawSlots
+            .map(r => String(r || '').trim())
             .filter(Boolean);
 
         if (!isOccupyingBooking(s.status, assignedRooms.length > 0)) continue;
 
-        if (assignedRooms.length > 0) {
-            // Step 1: Mark any physical bed belonging to this category as occupied
-            assignedRooms.forEach(rid => {
-                if (categoryBedIds.has(rid)) occupiedBedIds.add(rid);
-            });
-        } else {
-            // Step 2: Count unassigned bookings belonging to this category
-            const bType = String(s.bookedType || s.category || '').toUpperCase().trim();
-            if (bType === pmsCatUpper || bType.includes(pmsCatUpper) || pmsCatUpper.includes(bType)) {
-                const perBedCap = (isDorm && /\b(double|queen|king|couple|2\s*pax)\b/i.test(`${pmsCatUpper} ${bType}`)) ? 2 : 1;
+        const bookingCat = String(s.bookedType || s.category || s.roomType || '').trim();
+
+        // Step 1: Match assigned physical rooms via canonical ID, display name, token, alias, or legacyId
+        assignedRooms.forEach(rawRid => {
+            const hr = resolveHotelRoom(rawRid, hotelRooms);
+            if (hr) {
+                const hrId = String(hr.id || '').trim().toUpperCase();
+                const hrCat = hr.category || hr.type;
+                if ((hrId && categoryBedIds.has(hrId)) || matchesCategoryName(hrCat, pmsCat, resolvedCat)) {
+                    if (hrId) occupiedBedIds.add(hrId);
+                    else unassignedCount += 1;
+                }
+            } else {
+                const up = rawRid.toUpperCase();
+                if (categoryBedIds.has(up)) {
+                    occupiedBedIds.add(up);
+                } else if (matchesBookingCategory(bookingCat, pmsCat, resolvedCat)) {
+                    unassignedCount += 1;
+                }
+            }
+        });
+
+        // Step 2: Count any unassigned slots belonging to this category (never match empty bookedType)
+        const unassignedSlots = Math.max(0, rawSlots.length - assignedRooms.length);
+        if (unassignedSlots > 0 && matchesBookingCategory(bookingCat, pmsCat, resolvedCat)) {
+            const bUpper = bookingCat.toUpperCase();
+            const perBedCap = (isDorm && /\b(double|queen|king|couple|2\s*pax)\b/i.test(`${pmsCatUpper} ${bUpper}`)) ? 2 : 1;
+            if (assignedRooms.length > 0) {
+                unassignedCount += unassignedSlots;
+            } else {
                 const slotUnits = (Array.isArray(s.rooms) && s.rooms.length > 1) ? s.rooms.length : (parseInt(s.unitCount, 10) || 0);
                 unassignedCount += slotUnits > 0
                     ? slotUnits
@@ -489,7 +558,7 @@ function formatChannexRate(amount) {
 export async function sendRestrictionsUpdate(valuesList, apiKey, isStaging) {
     if (!valuesList || valuesList.length === 0) return null;
     const propId = window.channexConfig?.propId;
-    if (!propId) throw new Error("Property ID not configured in Channex settings.");
+    if (!propId) throw new Error("Distribution Property ID not configured in Setup Step 3.");
 
     const byPlan = {};
     valuesList.forEach(v => {
@@ -517,7 +586,7 @@ export async function sendRestrictionsUpdate(valuesList, apiKey, isStaging) {
 export async function sendAvailabilityUpdate(valuesList, apiKey, isStaging) {
     if (!valuesList || valuesList.length === 0) return null;
     const propId = window.channexConfig?.propId;
-    if (!propId) throw new Error("Property ID not configured in Channex settings.");
+    if (!propId) throw new Error("Distribution Property ID not configured in Setup Step 3.");
 
     const byRoom = {};
     valuesList.forEach(v => {
@@ -545,11 +614,27 @@ export async function sendAvailabilityUpdate(valuesList, apiKey, isStaging) {
 // 5. PMS REAL-TIME RESERVATION SYNC (TEST 9 & 10 HOOK)
 // --------------------------------------------------------------------------
 
-export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []) {
+export async function triggerAutoSync(checkIn, checkOut, affectedCategories = [], optimisticRecord = null, deletedId = null) {
     const propId = window.channexConfig?.propId;
     if (!propId || !window.channexMap || window.channexMap.length === 0) {
         console.warn("[AutoSync Skipped]: No Channex property or mapping loaded.");
         return null;
+    }
+
+    let staffSnapshot = null;
+    if (optimisticRecord || deletedId) {
+        const baseList = [...(window.staff || window.bookings || [])];
+        if (deletedId) {
+            staffSnapshot = baseList.filter(s => s && s.id !== deletedId);
+        } else if (optimisticRecord && optimisticRecord.id) {
+            const idx = baseList.findIndex(s => s && s.id === optimisticRecord.id);
+            if (idx >= 0) baseList[idx] = optimisticRecord;
+            else baseList.push(optimisticRecord);
+            staffSnapshot = baseList;
+        } else if (optimisticRecord) {
+            baseList.push(optimisticRecord);
+            staffSnapshot = baseList;
+        }
     }
 
     const sU = parseYMD(checkIn);
@@ -566,18 +651,23 @@ export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []
         if (!m.channexId || !m.pmsCategory) return false;
         if (canonAffected.length === 0) return true;
         const pmsCat = resolveRoomCategory(m.pmsCategory) || m.pmsCategory;
-        return canonAffected.includes(pmsCat) || affectedCategories.includes(m.pmsCategory);
+        return canonAffected.includes(pmsCat) || affectedCategories.includes(m.pmsCategory)
+            || canonAffected.some(c => matchesCategoryName(c, m.pmsCategory, pmsCat));
     });
 
     const rawAvail = [];
     targets.forEach(rule => {
-        const pmsCat = resolveRoomCategory(rule.pmsCategory) || rule.pmsCategory;
+        const rawCat = rule.pmsCategory;
+        const pmsCat = resolveRoomCategory(rawCat) || rawCat;
         const peakCap = getPeakCategoryCapacity(pmsCat);
         dates.forEach(dStr => {
+            const overrides = window.masterPricing?.timeline?.[dStr]?.otaOverrides;
+            const otaAvail = getManualAvailOverride(overrides, pmsCat, rawCat);
+            const live = getNetAvailabilityForDate(pmsCat, dStr, peakCap, staffSnapshot);
             rawAvail.push({
                 room_type_id: rule.channexId,
                 date: dStr,
-                availability: getNetAvailabilityForDate(pmsCat, dStr, peakCap)
+                availability: otaAvail !== undefined ? otaAvail : live
             });
         });
     });
@@ -585,7 +675,7 @@ export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []
     try {
         const taskId = await sendAvailabilityUpdate(rawAvail);
         if (window.showToast) {
-            window.showToast("Channex Inventory Updated", `Pushed live availability for ${dates[0]} → ${dates[dates.length - 1]}.`);
+            window.showToast("Channel Availability Updated", `Pushed live availability for ${dates[0]} → ${dates[dates.length - 1]}.`);
         }
         return taskId;
     } catch (err) {
@@ -609,7 +699,7 @@ export async function pushToChannexAPI(btnOrMode, modeArg = 'delta') {
     const isStaging = !!(window.channexConfig?.isStaging || window.channexConfig?.env === 'staging');
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Error", "Channex credentials not configured. Please enter them in Setup Wizard.");
+        return customAlert("Credentials Error", "Distribution credentials not configured. Please enter them in Setup Step 3.");
     }
     if (!window.channexMap || window.channexMap.length === 0) {
         return customAlert("Mapping Error", "No room mappings found. Please map your room types in Step 3 of Setup Wizard.");
@@ -629,7 +719,7 @@ export async function pushToChannexAPI(btnOrMode, modeArg = 'delta') {
             datesToProcess = Array.from(window.dirtyDates || []).filter(d => d >= todayYmd).sort();
             if (datesToProcess.length === 0) {
                 if (btn) { btn.innerHTML = origHtml; btn.disabled = false; }
-                return customAlert("All Clear", "No pending changes to push to Channex.");
+                return customAlert("All Clear", "No pending changes to push to connected channels.");
             }
         } else {
             // Full Sync (Test 1: Exactly 500 days horizon)
@@ -672,7 +762,7 @@ export async function pushToChannexAPI(btnOrMode, modeArg = 'delta') {
             datesToProcess.forEach(dStr => {
                 if (!shouldPushAvail(dStr, pmsCat, rawCat)) return;
                 const overrides = window.masterPricing?.timeline?.[dStr]?.otaOverrides;
-                const otaAvail = overrides?.[`${pmsCat}_avail`] ?? overrides?.[`${rawCat}_avail`];
+                const otaAvail = getManualAvailOverride(overrides, pmsCat, rawCat);
                 const live = getNetAvailabilityForDate(pmsCat, dStr, peakCap);
                 const availToday = otaAvail !== undefined ? otaAvail : live;
 
@@ -838,7 +928,7 @@ export async function pushToChannexAPI(btnOrMode, modeArg = 'delta') {
         }
 
         const taskMsg = recordedTaskIds.length > 0 ? `\nTask IDs: ${recordedTaskIds.slice(0, 3).join(', ')}` : '';
-        customAlert("Sync Successful", `Pushed ${availPayload.length} availability ranges and ${restrPayload.length} restriction ranges to Channex.${taskMsg}`);
+        customAlert("Sync Successful", `Pushed ${availPayload.length} availability ranges and ${restrPayload.length} restriction ranges to connected channels.${taskMsg}`);
 
         return {
             ok: true,

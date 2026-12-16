@@ -175,37 +175,55 @@ function formatResolvedRoomName(hr) {
     return hr.name || hr.id || '';
 }
 
+function normalizeDormBedTokens(tokens) {
+    if (!Array.isArray(tokens) || tokens.length < 3) return tokens || [];
+    const last = tokens[tokens.length - 1];
+    const prev = tokens[tokens.length - 2];
+    if (typeof last === 'number' && typeof prev === 'string' && /^(BED|NO|NUM|NR)$/.test(prev)) {
+        return [...tokens.slice(0, -2), last];
+    }
+    return tokens;
+}
+
+function humanTokensMatch(candidateTokens, inputTokens, isDormCandidate) {
+    if (!candidateTokens.length || !inputTokens.length) return false;
+    if (tokensMatch(candidateTokens, inputTokens)) return true;
+    if (!isDormCandidate) return false;
+    return tokensMatch(normalizeDormBedTokens(candidateTokens), normalizeDormBedTokens(inputTokens));
+}
+
 export function resolveHotelRoom(rid, roomsList = (window.hotelRooms || [])) {
     if (!rid || !Array.isArray(roomsList) || roomsList.length === 0) return null;
     const raw = String(rid).trim();
     if (!raw) return null;
     const upper = raw.toUpperCase();
     const clean = stripRoomPunct(raw);
+    const orderedRooms = [
+        ...roomsList.filter(r => r && !r.inactive),
+        ...roomsList.filter(r => r && r.inactive)
+    ];
 
-    // 1. Exact primary ID match (case-sensitive, then case-insensitive)
-    const exactCs = roomsList.find(r => r && r.id === raw);
+    // 1. Exact primary ID match (active-first, case-sensitive then case-insensitive)
+    const exactCs = orderedRooms.find(r => r.id === raw);
     if (exactCs) return exactCs;
-    const exactCi = roomsList.find(r => r && String(r.id || '').trim().toUpperCase() === upper);
+    const exactCi = orderedRooms.find(r => String(r.id || '').trim().toUpperCase() === upper);
     if (exactCi) return exactCi;
 
     // 2. Punctuation-stripped primary ID match
     if (clean) {
-        const cleanIdMatch = roomsList.find(r => r && stripRoomPunct(r.id) === clean);
+        const cleanIdMatch = orderedRooms.find(r => stripRoomPunct(r.id) === clean);
         if (cleanIdMatch) return cleanIdMatch;
     }
 
     // 3. Tokenized match only for legacy human-readable room IDs (never opaque rm_/bed_ IDs)
-    if (!isOpaqueGeneratedRoomId(raw)) {
-        const targetTokens = tokenizeRoom(raw);
-        if (targetTokens.length > 0) {
-            const tokenIdMatch = roomsList.find(r => r && !isOpaqueGeneratedRoomId(r.id) && tokensMatch(tokenizeRoom(r.id), targetTokens));
-            if (tokenIdMatch) return tokenIdMatch;
-        }
+    const targetTokens = tokenizeRoom(raw);
+    if (!isOpaqueGeneratedRoomId(raw) && targetTokens.length > 0) {
+        const tokenIdMatch = orderedRooms.find(r => !isOpaqueGeneratedRoomId(r.id) && tokensMatch(tokenizeRoom(r.id), targetTokens));
+        if (tokenIdMatch) return tokenIdMatch;
     }
 
     // 4. Current human display name match (for bookings or scans holding room display names)
-    const nameMatch = roomsList.find(r => {
-        if (!r) return false;
+    const nameMatch = orderedRooms.find(r => {
         const disp = formatResolvedRoomName(r).trim().toUpperCase();
         const nm = String(r.name || '').trim().toUpperCase();
         return (disp && disp === upper) || (nm && nm === upper);
@@ -218,15 +236,28 @@ export function resolveHotelRoom(rid, roomsList = (window.hotelRooms || [])) {
         ...(Array.isArray(r.legacyIds) ? r.legacyIds : [])
     ].filter(Boolean);
 
-    const aliasExact = roomsList.find(r => r && getAliases(r).some(a => String(a).trim().toUpperCase() === upper));
+    const aliasExact = orderedRooms.find(r => getAliases(r).some(a => String(a).trim().toUpperCase() === upper));
     if (aliasExact) return aliasExact;
 
+    // 6. Tokenized human display-name / non-opaque alias match (handles "Dorm 1 № 1", "Dorm 1 Bed 01", "Dorm 1 - 1")
+    if (!isOpaqueGeneratedRoomId(raw) && targetTokens.length > 0) {
+        const tokenNameMatch = orderedRooms.find(r => {
+            const dorm = isDormRoomObj(r);
+            const disp = formatResolvedRoomName(r);
+            const nm = String(r.name || '').trim();
+            if (disp && humanTokensMatch(tokenizeRoom(disp), targetTokens, dorm)) return true;
+            if (nm && humanTokensMatch(tokenizeRoom(nm), targetTokens, dorm)) return true;
+            return getAliases(r).some(a => !isOpaqueGeneratedRoomId(a) && humanTokensMatch(tokenizeRoom(a), targetTokens, dorm));
+        });
+        if (tokenNameMatch) return tokenNameMatch;
+    }
+
+    // 7. Punctuation-stripped fallback for aliases & names
     if (clean) {
-        const aliasClean = roomsList.find(r => r && getAliases(r).some(a => stripRoomPunct(a) === clean));
+        const aliasClean = orderedRooms.find(r => getAliases(r).some(a => stripRoomPunct(a) === clean));
         if (aliasClean) return aliasClean;
 
-        const nameClean = roomsList.find(r => {
-            if (!r) return false;
+        const nameClean = orderedRooms.find(r => {
             const dispClean = stripRoomPunct(formatResolvedRoomName(r));
             const nmClean = stripRoomPunct(r.name);
             return (dispClean && dispClean === clean) || (nmClean && nmClean === clean);
@@ -285,13 +316,26 @@ export function matchesRoom(assignedRoom, targetRoom, roomsList = (window.hotelR
     return false;
 }
 
+export function normalizeCatKey(str) {
+    return String(str || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
 /**
  * Case-insensitive canonical room category resolver.
  */
 export function resolveRoomCategory(rawName, roomTypes = (window.roomTypes || [])) {
-    if (!rawName) return '';
+    if (!rawName || !Array.isArray(roomTypes) || roomTypes.length === 0) return '';
     const clean = String(rawName).trim().toLowerCase();
-    return roomTypes.find(r => String(r).trim().toLowerCase() === clean) || '';
+    const exact = roomTypes.find(r => String(r).trim().toLowerCase() === clean);
+    if (exact) return exact;
+
+    const norm = normalizeCatKey(rawName);
+    if (!norm) return '';
+    return roomTypes.find(r => normalizeCatKey(r) === norm) || '';
 }
 
 /**

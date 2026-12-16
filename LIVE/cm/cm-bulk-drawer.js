@@ -736,21 +736,86 @@ export function applyBulkGrid(isClear = false) {
             rData.isOverride = rData.isOverride || {};
 
             if (isClear) {
-                getTargetRoomsForBulkRow(rt).forEach(targetRm => {
+                const clearDef = isAllRatesSelected || bulkSelectedRateKeys.has('DEF::BASE');
+                const clearDir = isAllRatesSelected || bulkSelectedRateKeys.has('DIR::BASE');
+                const clearEvt = isAllRatesSelected || bulkSelectedRateKeys.has('EVT::BASE');
+                const targetRoomsList = getTargetRoomsForBulkRow(rt);
+
+                if (clearEvt && isAllRatesSelected) {
+                    delete dObj.evtRestrictions;
+                }
+
+                targetRoomsList.forEach(targetRm => {
                     if (!dObj[targetRm]) return;
-                    delete dObj[targetRm].std;
-                    delete dObj[targetRm].min;
-                    delete dObj[targetRm].max;
-                    delete dObj[targetRm].min_arr;
-                    delete dObj[targetRm].cta;
-                    delete dObj[targetRm].ctd;
-                    delete dObj[targetRm].stop;
-                    delete dObj[targetRm].stopSell;
-                    delete dObj[targetRm].evt_stop;
-                    delete dObj[targetRm].evt_stopSell;
-                    delete dObj[targetRm].dir_stop;
-                    delete dObj[targetRm].dir_stopSell;
-                    dObj[targetRm].isOverride = {};
+                    const cell = dObj[targetRm];
+                    if (clearDef) {
+                        delete cell.std;
+                        delete cell._syncedStd;
+                        delete cell.min;
+                        delete cell.max;
+                        delete cell.min_arr;
+                        delete cell.cta;
+                        delete cell.ctd;
+                        delete cell.stop;
+                        delete cell.stopSell;
+                        if (cell.isOverride) {
+                            delete cell.isOverride.std;
+                            delete cell.isOverride.min;
+                            delete cell.isOverride.min_arr;
+                            delete cell.isOverride.max;
+                            delete cell.isOverride.cta;
+                            delete cell.isOverride.ctd;
+                            delete cell.isOverride.stop;
+                        }
+                    }
+                    if (clearEvt) {
+                        delete cell.fmp;
+                        delete cell.fmp_ref;
+                        delete cell.evt_min;
+                        delete cell.evt_min_arr;
+                        delete cell.evt_max;
+                        delete cell.evt_cta;
+                        delete cell.evt_ctd;
+                        delete cell.evt_stop;
+                        delete cell.evt_stopSell;
+                        if (cell.isOverride) {
+                            delete cell.isOverride.fmp;
+                            delete cell.isOverride.fmp_ref;
+                            delete cell.isOverride.evt_min;
+                            delete cell.isOverride.evt_min_arr;
+                            delete cell.isOverride.evt_max;
+                            delete cell.isOverride.evt_cta;
+                            delete cell.isOverride.evt_ctd;
+                            delete cell.isOverride.evt_stop;
+                        }
+                    }
+                    if (clearDir) {
+                        delete cell.dir_std;
+                        delete cell.dir_min;
+                        delete cell.dir_min_arr;
+                        delete cell.dir_max;
+                        delete cell.dir_cta;
+                        delete cell.dir_ctd;
+                        delete cell.dir_stop;
+                        delete cell.dir_stopSell;
+                    }
+                    if (dObj.otaOverrides && (isAllRatesSelected || selectedPlanSigs.size > 0)) {
+                        (window.channexRateMap || []).forEach(rp => {
+                            const mappedCat = findCanonicalRoom(rp.pmsCategory) || rp.pmsCategory;
+                            if (mappedCat !== targetRm) return;
+                            if (!isAllRatesSelected && !selectedPlanSigs.has(getPlanSignature(rp))) return;
+                            delete dObj.otaOverrides[rp.ratePlanId];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_min`];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_min_arr`];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_max`];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_cta`];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_ctd`];
+                            delete dObj.otaOverrides[`${rp.ratePlanId}_stop`];
+                        });
+                    }
+                    if (isAllRatesSelected) {
+                        cell.isOverride = {};
+                    }
                     window.dirtyCellKeys.add(`${dateStr}|${targetRm}`);
                     window.justSyncedCellKeys.delete(`${dateStr}|${targetRm}`);
                 });

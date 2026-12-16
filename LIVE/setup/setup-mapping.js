@@ -41,11 +41,11 @@ export async function fetchChannexData() {
     const propId = document.getElementById('chan-prop-id')?.value.trim();
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID.");
     }
 
     try {
-        customAlert("Connecting...", "Fetching room types, rate plans, and connected channels from Channex...");
+        customAlert("Syncing...", "Fetching room types, rate plans, and connected channels...");
 
         const { rooms, ratePlans, derivedRatePlans, policies, channels } = await ChannexClient.fetchPropertySetupData(propId, apiKey);
 
@@ -63,14 +63,14 @@ export async function fetchChannexData() {
         }
         if (saved !== false) {
             customAlert(
-                "Fetched & Saved",
+                "Synced & Saved",
                 `Loaded ${window.channexRooms.length} rooms, ${window.channexRatePlans.length} base plans, ${window.channexDerivedPlans.length} derived plans, and ${window.channexConnectedChannels.length} connected channels.`
             );
         }
 
     } catch (err) {
-        console.error("[Channex Fetch Error]:", err);
-        customAlert("Fetch Failed", err.message);
+        console.error("[Distribution Fetch Error]:", err);
+        customAlert("Sync Failed", err.message);
     }
 }
 
@@ -209,11 +209,11 @@ export async function openChannexMappingIframe(routePath = '/channels', headless
     const propId = document.getElementById('chan-prop-id')?.value.trim() || window.channexConfig?.propId;
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID first.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID first.");
     }
 
     try {
-        customAlert("Opening Channex...", "Generating secure Channex session...");
+        customAlert("Opening Channel Mapping...", "Preparing secure channel mapping workspace...");
         const iframeUrl = await ChannexClient.getEmbeddedChannelMappingUrl(propId, apiKey, routePath, headless);
         document.getElementById('custom-alert')?.classList.add('hidden');
 
@@ -238,16 +238,16 @@ export async function openChannexMappingIframe(routePath = '/channels', headless
                 <div class="bg-slate-900 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
                     <div class="flex items-center gap-2 flex-wrap">
                         <i data-lucide="globe" size="14" class="text-indigo-400"></i>
-                        <span class="font-black uppercase tracking-wider mr-1">Channex:</span>
+                        <span class="font-black uppercase tracking-wider mr-1">Channel Manager:</span>
                         <div class="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-700">
                             <button type="button" onclick="window.openChannexMappingIframe('/channels', true)" class="${tabBtnClass(isChannels)}">
-                                Channel Mapping
+                                Channel Mapping &amp; % Markup
                             </button>
                             <button type="button" onclick="window.openChannexMappingIframe('/rooms', true)" class="${tabBtnClass(isRooms)}">
-                                Rooms & Rates
+                                Rooms &amp; Rates
                             </button>
                             <button type="button" onclick="window.openChannexMappingIframe('/rooms', false)" class="${tabBtnClass(isFull)}">
-                                Full Channex UI
+                                Full Distribution Console
                             </button>
                         </div>
                     </div>
@@ -260,14 +260,17 @@ export async function openChannexMappingIframe(routePath = '/channels', headless
                         </button>
                     </div>
                 </div>
+                <div class="bg-indigo-50 border-b border-indigo-200 px-3 py-1 text-[10.5px] font-semibold text-indigo-950 shrink-0 flex items-center justify-between gap-2 flex-wrap">
+                    <span><strong>Tip:</strong> Under <strong>Channel Mapping</strong>, edit any connected channel&apos;s rate plan mapping to set a direct <strong>Simple % Markup</strong> or discount (e.g. +10% on Expedia) without creating extra rate plans.</span>
+                </div>
                 <iframe src="${iframeUrl}" class="flex-1 w-full h-full border-0 bg-white"></iframe>
             </div>
         `;
         modal.classList.remove('hidden');
         if (window.lucide) window.lucide.createIcons();
     } catch (err) {
-        console.error("[Channex IFrame Error]:", err);
-        customAlert("Channex Error", err.message);
+        console.error("[Channel Mapping IFrame Error]:", err);
+        customAlert("Channel Mapping Error", err.message);
     }
 }
 
@@ -277,16 +280,16 @@ export function closeChannexMappingIframe() {
 }
 
 // --------------------------------------------------------------------------
-// NATIVE CHANNEX ROOM / RATE PLAN CLEANUP (DELETE UNUSED / DUPLICATES)
+// NATIVE DISTRIBUTION ROOM / RATE PLAN CLEANUP (DELETE UNUSED / DUPLICATES)
 // --------------------------------------------------------------------------
 
 export async function deleteChannexRoomTypeById(roomTypeId, title = '') {
     const apiKey = document.getElementById('chan-api-key')?.value.trim() || window.channexConfig?.apiKey;
-    if (!apiKey) return customAlert("Credentials Required", "Enter Channex API Key first.");
+    if (!apiKey) return customAlert("Credentials Required", "Enter Distribution API Key first.");
 
     customAlert(
-        "Delete Channex Room Type",
-        `Permanently delete "${title || roomTypeId}" from Channex? (Any attached rate plans inside Channex will also be removed.)`,
+        "Delete Distribution Room Type",
+        `Permanently delete "${title || roomTypeId}" from your Distribution Engine? (Any attached rate plans for this room type will also be removed.)`,
         true,
         async () => {
             try {
@@ -300,9 +303,9 @@ export async function deleteChannexRoomTypeById(roomTypeId, title = '') {
                     await window.savePropertyToDatabase(false);
                 }
                 renderStep3UnifiedMapping();
-                customAlert("Deleted", `Removed "${title || roomTypeId}" from Channex.`);
+                customAlert("Deleted", `Removed "${title || roomTypeId}" from your Distribution Engine.`);
             } catch (err) {
-                console.error("[Delete Channex Room Type Error]:", err);
+                console.error("[Delete Distribution Room Type Error]:", err);
                 customAlert("Delete Failed", err.message);
             }
         }
@@ -311,11 +314,11 @@ export async function deleteChannexRoomTypeById(roomTypeId, title = '') {
 
 export async function deleteChannexRatePlanById(ratePlanId, title = '') {
     const apiKey = document.getElementById('chan-api-key')?.value.trim() || window.channexConfig?.apiKey;
-    if (!apiKey) return customAlert("Credentials Required", "Enter Channex API Key first.");
+    if (!apiKey) return customAlert("Credentials Required", "Enter Distribution API Key first.");
 
     customAlert(
-        "Delete Channex Rate Plan",
-        `Permanently delete rate plan "${title || ratePlanId}" from Channex?`,
+        "Delete Rate Plan",
+        `Permanently delete rate plan "${title || ratePlanId}" from your Distribution Engine?`,
         true,
         async () => {
             try {
@@ -327,9 +330,9 @@ export async function deleteChannexRatePlanById(ratePlanId, title = '') {
                     await window.savePropertyToDatabase(false);
                 }
                 renderStep3UnifiedMapping();
-                customAlert("Deleted", `Removed rate plan "${title || ratePlanId}" from Channex.`);
+                customAlert("Deleted", `Removed rate plan "${title || ratePlanId}".`);
             } catch (err) {
-                console.error("[Delete Channex Rate Plan Error]:", err);
+                console.error("[Delete Rate Plan Error]:", err);
                 customAlert("Delete Failed", err.message);
             }
         }
@@ -355,7 +358,7 @@ function buildChannexCleanupCardHtml() {
             <div class="setup-card-header cursor-pointer bg-slate-50" onclick="window.toggleChannexCleanupDrawer()">
                 <div class="flex items-center gap-2">
                     <i data-lucide="trash-2" size="14" class="text-rose-600"></i>
-                    <span class="setup-card-title text-slate-800">Channex Room Types Manager (${rooms.length} Total${unmappedRooms.length ? ` • ${unmappedRooms.length} Unmapped` : ''})</span>
+                    <span class="setup-card-title text-slate-800">Published Room Types Manager (${rooms.length} Total${unmappedRooms.length ? ` • ${unmappedRooms.length} Unmapped` : ''})</span>
                 </div>
                 <span class="text-[10px] font-black uppercase text-indigo-700">${showChannexCleanupDrawer ? 'Hide ▴' : 'Manage / Delete ▾'}</span>
             </div>
@@ -375,7 +378,7 @@ function buildChannexCleanupCardHtml() {
                                     </span>
                                 </div>
                                 <button type="button" onclick="window.deleteChannexRoomTypeById('${r.id}', '${safeTitle}')" class="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-black text-[9.5px] uppercase cursor-pointer transition-colors shrink-0">
-                                    Delete in Channex
+                                    Delete
                                 </button>
                             </div>
                         `;
@@ -556,16 +559,19 @@ function buildDerivedLosCardHtml() {
 
     const rowsHtml = derivedPlans.length > 0
         ? derivedRowsHtml
-        : `<tr><td colspan="5" class="p-3 text-center text-[10.5px] text-slate-400 italic">No Weekly / Monthly derived rate plans found in Channex yet. Click "Fetch Channex Data" or create new ones below.</td></tr>`;
+        : `<tr><td colspan="5" class="p-3 text-center text-[10.5px] text-slate-400 italic">No Weekly / Monthly derived rate plans created yet. Click "Sync Rooms & Rates" or create derived plans above.</td></tr>`;
 
     return `
         <div class="setup-card border-amber-200" data-tip="setup.derivedLos">
             <div class="setup-card-header bg-amber-50/70">
                 <div>
-                    <h3 class="setup-card-title text-amber-950">
-                        <i data-lucide="percent" size="14" class="text-amber-600"></i> Weekly / Monthly Derived Rate Plans (${derivedPlans.length})
-                    </h3>
-                    <span class="setup-card-subtitle">All Channex derived plans are listed here and inside each room below — check that every OTA plan derives from its matching OTA parent rate.</span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="setup-card-title text-amber-950">
+                            <i data-lucide="percent" size="14" class="text-amber-600"></i> Weekly / Monthly Derived Rate Plans (${derivedPlans.length})
+                        </h3>
+                        <span class="px-1.5 py-0.2 rounded bg-white text-amber-900 border border-amber-200 text-[8.5px] font-black uppercase">Optional</span>
+                    </div>
+                    <span class="setup-card-subtitle">Automatically inherits prices &amp; restrictions from a parent plan. If you use dedicated Promo-Compensated OTA plans, link them to that OTA&apos;s parent plan rather than DEF.</span>
                 </div>
             </div>
             <div class="p-3 space-y-2.5 text-xs">
@@ -681,7 +687,7 @@ export async function createDerivedLosPlansForAllRooms() {
     const currency = document.getElementById('prop-currency')?.value || window.currentPropertyConfig?.currency || 'THB';
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID first.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID first.");
     }
 
     const rawTarget = document.getElementById('los-new-channel')?.value || 'BDC';
@@ -693,9 +699,9 @@ export async function createDerivedLosPlansForAllRooms() {
     const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById('los-new-disc')?.value) || 0));
 
     try {
-        customAlert("Creating Derived Plans...", `Validating live parent plans & creating ${tierLabel} plan(s) in Channex...`);
+        customAlert("Creating Derived Plans...", `Validating live parent plans & creating ${tierLabel} plan(s)...`);
 
-        // Ensure we have live Channex base/derived plans for this exact property UUID
+        // Ensure we have live base/derived plans for this exact property UUID
         if ((window.channexRatePlans || []).length === 0) {
             const setupData = await ChannexClient.fetchPropertySetupData(propId, apiKey);
             window.channexRooms = setupData.rooms || window.channexRooms || [];
@@ -739,7 +745,7 @@ export async function createDerivedLosPlansForAllRooms() {
         if (validMappings.length === 0) {
             return customAlert(
                 "No Parent Plans Found",
-                `No live ${targetChannel} (${targetPolicy}) base rate plans exist for Channex property ${propId}. Check your Channel & Policy dropdowns in Step 3 or click "Fetch Channex Data".`
+                `No live ${targetChannel} (${targetPolicy}) base rate plans exist for property ${propId}. Check your Channel & Policy dropdowns in Step 3 or click "Sync Rooms & Rates".`
             );
         }
 
@@ -840,7 +846,7 @@ export async function createDerivedLosPlansForAllRooms() {
 
 export async function updateDerivedLosPlan(ratePlanId, idPrefix = 'los') {
     const apiKey = document.getElementById('chan-api-key')?.value.trim() || window.channexConfig?.apiKey;
-    if (!apiKey) return customAlert("Credentials Required", "Enter Channex API Key first.");
+    if (!apiKey) return customAlert("Credentials Required", "Enter Distribution API Key first.");
 
     const minNights = Math.max(1, parseInt(document.getElementById(`${idPrefix}-min-${ratePlanId}`)?.value, 10) || 7);
     const discountPct = Math.max(0, Math.min(95, parseFloat(document.getElementById(`${idPrefix}-disc-${ratePlanId}`)?.value) || 0));
@@ -1015,7 +1021,7 @@ function buildPlanTableRowsHtml(plans, cat, catId, channexRoomId, availableChann
                     </select>
                 </td>
                 <td class="py-1.5 px-2 text-center w-12">
-                    <button type="button" onclick="window.deleteChannexRatePlanById('${plan.id}', '${safeTitle}')" class="text-slate-400 hover:text-rose-600 cursor-pointer p-1" title="Delete rate plan in Channex">
+                    <button type="button" onclick="window.deleteChannexRatePlanById('${plan.id}', '${safeTitle}')" class="text-slate-400 hover:text-rose-600 cursor-pointer p-1" title="Delete rate plan">
                         <i data-lucide="trash-2" size="13"></i>
                     </button>
                 </td>
@@ -1088,8 +1094,8 @@ export function renderStep3UnifiedMapping() {
             </span>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-            <button type="button" onclick="window.openChannexMappingIframe('/channels', true)" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[10px] uppercase cursor-pointer flex items-center gap-1 shadow-2xs">
-                <i data-lucide="globe" size="12"></i> Open Channex Workspace
+            <button type="button" onclick="window.openChannexMappingIframe('/channels', true)" data-tip="setup.simpleMarkup" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[10px] uppercase cursor-pointer flex items-center gap-1 shadow-2xs">
+                <i data-lucide="percent" size="12"></i> Simple % Markup &amp; Channel Mapping
             </button>
             <div class="flex items-center bg-slate-100 rounded p-0.5 border border-slate-200 text-[10px] font-black uppercase">
                 <span class="px-1.5 text-slate-400">DISPLAY:</span>
@@ -1156,7 +1162,7 @@ export function renderStep3UnifiedMapping() {
         const isCardPlansVisible = step3ShowRates || step3ExpandedCats.has(cat);
 
         const linkGhostSelectHtml = unmappedChannexRooms.length > 0
-            ? `<select class="table-input !w-auto max-w-[200px] text-[10px] font-bold bg-white text-indigo-900 py-0.5" onchange="if(this.value){ window.addGhostRoomMapping('${safeCatAttr}', this.value); this.value=''; }" title="Link an existing unmapped Channex room type as a Ghost Room">
+            ? `<select class="table-input !w-auto max-w-[200px] text-[10px] font-bold bg-white text-indigo-900 py-0.5" onchange="if(this.value){ window.addGhostRoomMapping('${safeCatAttr}', this.value); this.value=''; }" title="Link an existing unmapped mirror room type as a Ghost Room">
                 <option value="">+ Link Existing Ghost Room...</option>
                 ${unmappedChannexRooms.map(cr => `<option value="${cr.id}">${cr.attributes?.title || cr.id}</option>`).join('')}
                </select>`
@@ -1225,7 +1231,7 @@ export function renderStep3UnifiedMapping() {
                                 </div>
                             </td>
                             <td class="py-1.5 px-2 text-center w-12">
-                                <button type="button" onclick="window.deleteChannexRatePlanById('${dp.id}', '${safeTitle}')" class="text-slate-400 hover:text-rose-600 cursor-pointer p-1" title="Delete rate plan in Channex">
+                                <button type="button" onclick="window.deleteChannexRatePlanById('${dp.id}', '${safeTitle}')" class="text-slate-400 hover:text-rose-600 cursor-pointer p-1" title="Delete rate plan">
                                     <i data-lucide="trash-2" size="13"></i>
                                 </button>
                             </td>
@@ -1256,7 +1262,7 @@ export function renderStep3UnifiedMapping() {
                 const defaultTargetKey = isMapped ? `PRIMARY::${safeCatAttr}` : `GHOST::${ghostMaps[0].channexId}`;
                 ratePlansHtml = `
                     <div class="p-3 bg-white flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-500">
-                        <span class="italic">No rate plans attached in Channex yet. Add rate plans or click "Fetch Channex Data" to refresh.</span>
+                        <span class="italic">No rate plans created yet. Add rate plans or click "Sync Rooms & Rates" to refresh.</span>
                         <button type="button" onclick="window.openCreateRatePlanModal('rates', '${defaultTargetKey}')" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-[9.5px] cursor-pointer">+ Add Rate Plans</button>
                     </div>
                 `;
@@ -1397,11 +1403,12 @@ export function updateRoomTypeMapping(pmsCategory, channexId) {
 
 export function getDynamicBatchRateTemplates() {
     const byCode = getConnectedChannelsByCode();
-    const activeCodes = Array.from(new Set(['BDC', ...byCode.keys()])).filter(c => c !== 'DEF' && c !== 'WEB');
+    const configuredCodes = (window.pricingRules?.channelRules || []).map(r => resolveChannelCode(r.code || r.name)).filter(Boolean);
+    const activeCodes = Array.from(new Set(['BDC', ...byCode.keys(), ...configuredCodes])).filter(c => c !== 'DEF' && c !== 'WEB');
 
     const templates = [
-        { id: 'def_non_ref', titleTpl: 'Non-Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'non-ref', checked: true, isEvent: false },
-        { id: 'def_ref', titleTpl: 'Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'ref', checked: true, isEvent: false }
+        { id: 'def_non_ref', titleTpl: 'Non-Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'non-ref', checked: true, isEvent: false, group: 'core' },
+        { id: 'def_ref', titleTpl: 'Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'ref', checked: true, isEvent: false, group: 'core' }
     ];
 
     activeCodes.forEach(code => {
@@ -1409,22 +1416,22 @@ export function getDynamicBatchRateTemplates() {
         if (conns.length > 1) {
             conns.forEach(conn => {
                 templates.push(
-                    { id: `${code.toLowerCase()}_${conn.id}_non_ref`, titleTpl: `[${code}] ${conn.title} Non-Refundable {CAT}`, channel: code, channelId: conn.id, connectionTitle: conn.title, policy: 'non-ref', checked: true, isEvent: false },
-                    { id: `${code.toLowerCase()}_${conn.id}_ref`, titleTpl: `[${code}] ${conn.title} Refundable {CAT}`, channel: code, channelId: conn.id, connectionTitle: conn.title, policy: 'ref', checked: true, isEvent: false }
+                    { id: `${code.toLowerCase()}_${conn.id}_non_ref`, titleTpl: `[${code}] ${conn.title} Non-Refundable {CAT}`, channel: code, channelId: conn.id, connectionTitle: conn.title, policy: 'non-ref', checked: false, isEvent: false, group: 'ota' },
+                    { id: `${code.toLowerCase()}_${conn.id}_ref`, titleTpl: `[${code}] ${conn.title} Refundable {CAT}`, channel: code, channelId: conn.id, connectionTitle: conn.title, policy: 'ref', checked: false, isEvent: false, group: 'ota' }
                 );
             });
         } else {
             const singleConn = conns[0] || null;
             templates.push(
-                { id: `${code.toLowerCase()}_non_ref`, titleTpl: `[${code}] Non-Refundable {CAT}`, channel: code, channelId: singleConn?.id || null, connectionTitle: singleConn?.title || null, policy: 'non-ref', checked: true, isEvent: false },
-                { id: `${code.toLowerCase()}_ref`, titleTpl: `[${code}] Refundable {CAT}`, channel: code, channelId: singleConn?.id || null, connectionTitle: singleConn?.title || null, policy: 'ref', checked: true, isEvent: false }
+                { id: `${code.toLowerCase()}_non_ref`, titleTpl: `[${code}] Non-Refundable {CAT}`, channel: code, channelId: singleConn?.id || null, connectionTitle: singleConn?.title || null, policy: 'non-ref', checked: false, isEvent: false, group: 'ota' },
+                { id: `${code.toLowerCase()}_ref`, titleTpl: `[${code}] Refundable {CAT}`, channel: code, channelId: singleConn?.id || null, connectionTitle: singleConn?.title || null, policy: 'ref', checked: false, isEvent: false, group: 'ota' }
             );
         }
     });
 
     templates.push(
-        { id: 'evt_non_ref', titleTpl: 'Event Non-Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'event-non-ref', checked: false, isEvent: true },
-        { id: 'evt_ref', titleTpl: 'Event Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'event-ref', checked: false, isEvent: true }
+        { id: 'evt_non_ref', titleTpl: 'Event Non-Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'event-non-ref', checked: false, isEvent: true, group: 'event' },
+        { id: 'evt_ref', titleTpl: 'Event Refundable {CAT}', channel: 'DEF', channelId: null, connectionTitle: null, policy: 'event-ref', checked: false, isEvent: true, group: 'event' }
     );
 
     return templates;
@@ -1586,7 +1593,7 @@ export function openCreateRatePlanModal(initialTab = 'rooms', preselectedTargetK
     const batchListEl = document.getElementById('crp-batch-plans-list');
     window.currentBatchTemplates = getDynamicBatchRateTemplates();
     if (batchListEl) {
-        batchListEl.innerHTML = window.currentBatchTemplates.map((tpl, i) => `
+        const renderTplCard = (tpl, i) => `
             <label class="flex items-center justify-between p-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer">
                 <div class="flex items-center gap-1.5 truncate">
                     <input type="checkbox" class="crp-batch-tpl-chk" data-idx="${i}" ${tpl.checked ? 'checked' : ''}>
@@ -1597,7 +1604,29 @@ export function openCreateRatePlanModal(initialTab = 'rooms', preselectedTargetK
                     <span class="px-1.5 py-0.2 rounded ${tpl.isEvent ? 'bg-pink-100 text-pink-700 border border-pink-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'}">${tpl.policy}</span>
                 </div>
             </label>
-        `).join('');
+        `;
+        const coreItems = window.currentBatchTemplates.map((t, i) => ({ t, i })).filter(x => x.t.group === 'core');
+        const otaItems = window.currentBatchTemplates.map((t, i) => ({ t, i })).filter(x => x.t.group === 'ota');
+        const evtItems = window.currentBatchTemplates.map((t, i) => ({ t, i })).filter(x => x.t.group === 'event');
+
+        batchListEl.innerHTML = `
+            <div class="col-span-full text-[9px] font-black uppercase text-emerald-800 tracking-wider pt-0.5">
+                1. Core Rate Plans (Recommended Default)
+            </div>
+            ${coreItems.map(x => renderTplCard(x.t, x.i)).join('')}
+            ${otaItems.length > 0 ? `
+                <div class="col-span-full text-[9px] font-black uppercase text-amber-900 tracking-wider pt-1.5 border-t border-amber-200/70">
+                    2. Dedicated Channel Plans (Advanced — For Promos &amp; Channel-Specific Rules Only)
+                </div>
+                ${otaItems.map(x => renderTplCard(x.t, x.i)).join('')}
+            ` : ''}
+            ${evtItems.length > 0 ? `
+                <div class="col-span-full text-[9px] font-black uppercase text-pink-800 tracking-wider pt-1.5 border-t border-amber-200/70">
+                    3. Event Rate Plans (Advanced — Required Only If Event Curves Are Enabled)
+                </div>
+                ${evtItems.map(x => renderTplCard(x.t, x.i)).join('')}
+            ` : ''}
+        `;
     }
 
     renderOptionCChannelPills();
@@ -1683,7 +1712,7 @@ export async function executeCreateAndPushRoomTypes() {
     const propId = document.getElementById('chan-prop-id')?.value.trim() || window.channexConfig?.propId;
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID first.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID first.");
     }
 
     const isGhost = !!document.getElementById('crp-ghost-mode')?.checked;
@@ -1695,7 +1724,7 @@ export async function executeCreateAndPushRoomTypes() {
     window.channexMap = window.channexMap || [];
 
     try {
-        customAlert("Creating in Channex...", `Pushing ${chks.length} ${isGhost ? 'ghost ' : ''}room type(s) to Channex...`);
+        customAlert("Creating Room Types...", `Publishing ${chks.length} ${isGhost ? 'ghost ' : ''}room type(s)...`);
         let createdCount = 0;
 
         for (const cat of chks) {
@@ -1761,8 +1790,8 @@ export async function executeCreateAndPushRoomTypes() {
         customAlert(
             "Success",
             isGhost
-                ? `Created ${createdCount} Ghost Room type(s) in Channex and linked them to your existing PMS categories.`
-                : `Created ${createdCount} room type(s) in Channex and automatically paired your Step 2 categories.`
+                ? `Created ${createdCount} Ghost Room type(s) and linked them to your existing PMS categories.`
+                : `Created ${createdCount} room type(s) and automatically paired your Step 2 categories.`
         );
     } catch (err) {
         console.error("[Create Room Types Error]:", err);
@@ -1782,13 +1811,13 @@ export async function executeCloneRatePlans() {
     const currency = document.getElementById('prop-currency')?.value || window.currentPropertyConfig?.currency || 'THB';
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID.");
     }
 
     const targetLookup = new Map(getAllRateTargetEntries().map(t => [t.key, t]));
     const srcTarget = targetLookup.get(sourceKey) || targetLookup.get(`PRIMARY::${sourceKey}`);
     if (!srcTarget?.channexId) {
-        return customAlert("Error", `Source "${sourceKey}" is not mapped to a Channex Room Type.`);
+        return customAlert("Error", `Source "${sourceKey}" is not mapped to a Distribution Room Type.`);
     }
 
     const allPlans = window.channexRatePlans || [];
@@ -1802,12 +1831,12 @@ export async function executeCloneRatePlans() {
     const unmappedTargets = resolvedTargets.filter(t => !t.channexId);
 
     if (unmappedTargets.length > 0) {
-        return customAlert("Target Not Mapped", `Cannot push rate plans. The following categories are not yet paired to a Channex Room Type:\n• ${unmappedTargets.map(u => u.label).join('\n• ')}`);
+        return customAlert("Target Not Mapped", `Cannot create rate plans. The following categories are not yet paired to a Distribution Room Type:\n• ${unmappedTargets.map(u => u.label).join('\n• ')}`);
     }
 
     try {
         const totalOps = resolvedTargets.length * sourcePlans.length;
-        customAlert("Cloning...", `Checking & pushing up to ${totalOps} rate plan(s) to Channex...`);
+        customAlert("Cloning...", `Checking & creating up to ${totalOps} rate plan(s)...`);
         let createdCount = 0;
         let skippedCount = 0;
 
@@ -1917,7 +1946,7 @@ export async function executeBatchCreateRatePlans() {
     const currency = document.getElementById('prop-currency')?.value || window.currentPropertyConfig?.currency || 'THB';
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID.");
     }
 
     const defs = (window.roomDefinitions || []).filter(r => !r.inactive);
@@ -1926,7 +1955,7 @@ export async function executeBatchCreateRatePlans() {
     const unmappedTargets = resolvedTargets.filter(t => !t.channexId);
 
     if (unmappedTargets.length > 0) {
-        return customAlert("Target Not Mapped", `Cannot push rate plans. The following categories are not yet paired to a Channex Room Type:\n• ${unmappedTargets.map(u => u.label).join('\n• ')}\n\nUse the 'Room Types' tab to push them first.`);
+        return customAlert("Target Not Mapped", `Cannot create rate plans. The following categories are not yet paired to a Distribution Room Type:\n• ${unmappedTargets.map(u => u.label).join('\n• ')}\n\nUse the 'Room Types' tab to publish them first.`);
     }
 
     const templates = window.currentBatchTemplates || getDynamicBatchRateTemplates();
@@ -2165,7 +2194,7 @@ export async function executeCreateAndPushRatePlan() {
     const currency = document.getElementById('prop-currency')?.value || window.currentPropertyConfig?.currency || 'THB';
 
     if (!apiKey || !propId) {
-        return customAlert("Credentials Required", "Enter both Channex API Key and Property UUID before pushing rate plans.");
+        return customAlert("Credentials Required", "Enter both Distribution API Key and Property ID before creating rate plans.");
     }
 
     const defs = (window.roomDefinitions || []).filter(r => !r.inactive);
@@ -2174,7 +2203,7 @@ export async function executeCreateAndPushRatePlan() {
     const unmapped = resolvedTargets.filter(t => !t.channexId);
 
     if (unmapped.length > 0) {
-        return customAlert("Mapping Required", `Cannot push rate plans. The following categories are not yet paired to a Channex Room Type:\n• ${unmapped.map(u => u.label).join('\n• ')}\n\nUse the 'Room Types' tab to create them first.`);
+        return customAlert("Mapping Required", `Cannot create rate plans. The following categories are not yet paired to a Distribution Room Type:\n• ${unmapped.map(u => u.label).join('\n• ')}\n\nUse the 'Room Types' tab to create them first.`);
     }
 
     const channel = window.crpCustomChannel || 'DEF';
@@ -2188,7 +2217,7 @@ export async function executeCreateAndPushRatePlan() {
     const matchedPolicyId = await resolveChannexPolicyId(policy, propId, apiKey);
 
     try {
-        customAlert("Pushing to Channex...", `Creating ${resolvedTargets.length} rate plan(s) in Channex...`);
+        customAlert("Creating Rate Plans...", `Creating ${resolvedTargets.length} rate plan(s)...`);
         let createdCount = 0;
 
         for (const tgt of resolvedTargets) {
@@ -2236,7 +2265,7 @@ export async function executeCreateAndPushRatePlan() {
 
         closeCreateRatePlanModal();
         renderStep3UnifiedMapping();
-        customAlert("Success", `Created and mapped ${createdCount} rate plan(s) in Channex.`);
+        customAlert("Success", `Created and mapped ${createdCount} rate plan(s).`);
     } catch (err) {
         console.error("[Create Rate Plan Error]:", err);
         customAlert("Creation Failed", err.message);

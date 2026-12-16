@@ -326,10 +326,13 @@ export const saveBooking = async (keepOpen = false, afterSave = null) => {
             }
         }
 
+        const prevRooms = Array.isArray(ext?.rooms) && ext.rooms.length ? ext.rooms : (ext?.room ? [ext.room] : []);
         const bookingRoomTypes = Array.from(new Set([
             ...assignedRooms.map(rId => { const hr = resolveHotelRoom(rId, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
+            ...prevRooms.map(rId => { const hr = resolveHotelRoom(rId, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
             $('booked-type')?.value,
-            ext?.bookedType
+            ext?.bookedType,
+            ext?.category
         ])).filter(Boolean);
 
         const earliestIn = ext?.checkIn && ext.checkIn < cI ? ext.checkIn : cI;
@@ -369,7 +372,12 @@ export const requestDelete = () => {
                 await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id));
                 if (window.triggerAutoSync && s) {
                     const hotelRooms = getHotelRooms();
-                    const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
+                    const sRooms = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []);
+                    const types = Array.from(new Set([
+                        ...sRooms.map(r => { const hr = resolveHotelRoom(r, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
+                        s.bookedType,
+                        s.category
+                    ])).filter(Boolean);
                     window.triggerAutoSync(s.checkIn, s.checkOut, types, null, id);
                 }
                 if (window.closeGuestModal) window.closeGuestModal(true);
@@ -1308,7 +1316,12 @@ export const confirmEarlyCheckout = async (mode) => {
 
         if (window.triggerAutoSync) {
             const hotelRooms = getHotelRooms();
-            const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
+            const sRooms = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []);
+            const types = Array.from(new Set([
+                ...sRooms.map(r => { const hr = resolveHotelRoom(r, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
+                s.bookedType,
+                s.category
+            ])).filter(Boolean);
             window.triggerAutoSync(targetOut, math.originalOut, types);
         }
 
@@ -1393,7 +1406,12 @@ export const undoEarlyCheckout = async () => {
         });
 
         if (window.triggerAutoSync) {
-            const types = (s.rooms || []).map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
+            const sRooms = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []);
+            const types = Array.from(new Set([
+                ...sRooms.map(r => { const hr = resolveHotelRoom(r, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
+                s.bookedType,
+                s.category
+            ])).filter(Boolean);
             window.triggerAutoSync(s.checkOut, originalOut, types);
         }
 
