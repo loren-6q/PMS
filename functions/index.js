@@ -1,6 +1,6 @@
 const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onTaskDispatched } = require("firebase-functions/v2/tasks");
-const { onDocumentWritten } = require("firebase-functions/v2/firestore");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { getFunctions } = require("firebase-admin/functions");
 const admin = require("firebase-admin");
@@ -2984,6 +2984,12 @@ function getPropertyTodayYmd(timeZone) {
     return utcYmdOffset(0);
 }
 
+function addUtcDaysYmd(ymd, days) {
+    const ms = Date.parse(`${String(ymd).trim()}T12:00:00Z`);
+    if (isNaN(ms)) return "";
+    return new Date(ms + (days * 86400000)).toISOString().split("T")[0];
+}
+
 function getStayDateStrings(checkIn, checkOut, maxDays = 500) {
     const dates = [];
     if (!YMD_RE.test(String(checkIn || "")) || !YMD_RE.test(String(checkOut || ""))) return dates;
@@ -3548,8 +3554,9 @@ const CHANNEX_AVAIL_TASK_PATH = "locations/asia-southeast1/functions/processChan
 const CHANNEX_AVAIL_MIN_SPACING_MS = 3400;
 const CHANNEX_AVAIL_LEASE_MS = 25000;
 const CHANNEX_AVAIL_DEDUPE_MS = 20000;
-const CHANNEX_AVAIL_CACHE_TTL_MS = 10 * 60 * 1000;
+const CHANNEX_AVAIL_CACHE_TTL_MS = 20 * 60 * 1000;
 const CHANNEX_AVAIL_CACHE_MAX = 400;
+const CHANNEX_RECONCILE_DAYS = 120;
 
 function channexAvailStateRef(propId) {
     return db.collection("system").doc("channex_avail_state").collection("props").doc(toSafeFirestoreDocId(propId) || "default");
@@ -3996,24 +4003,31 @@ async function pushChannexAvailabilityDelta({ canonPropId, propData, checkIn, ch
     });
 }
 
-function getAvailabilitySyncSignature(docData) {
-    if (!docData || typeof docData !== "object") return null;
-    const rawRooms = (Array.isArray(docData.rooms) && docData.rooms.length)
-        ? docData.rooms
-        : (docData.room ? [docData.room] : []);
-    return JSON.stringify({
-        property: toCanonicalProp(docData.property),
-        status: String(docData.status || "").trim().toLowerCase(),
-        checkIn: String(docData.checkIn || docData.start || "").trim(),
-        checkOut: String(docData.checkOut || docData.end || "").trim(),
-        rooms: rawRooms.map(r => String(r || "").trim()),
-        bookedType: String(docData.bookedType || "").trim(),
-        category: String(docData.category || "").trim(),
-        roomType: String(docData.roomType || "").trim(),
-        unitCount: parseInt(docData.unitCount, 10) || 0,
-        pax: parseInt(docData.pax, 10) || 0,
-        isMockTest: Boolean(docData.isMockTest)
-    });
+function expandCompressedAvailabilityRanges(rawJson, minDateYmd) {
+    const map = new Map();
+    const seenRoomTypes = new Set();
+    if (!rawJson || typeof rawJson !== "string") return { map, seenRoomTypes };
+    let parsed;
+    try { parsed = JSON.parse(rawJson); } catch (_) { return { map, seenRoomTypes }; }
+    if (!Array.isArray(parsed)) return { map, seenRoomTypes };
+    for (const item of parsed) {
+        const rtId = String(item?.room_type_id || "").trim();
+        const avail = item?.availability;
+        if (!rtId || typeof avail !== "number") continue;
+        seenRoomTypes.add(rtId);
+        if (item.date && YMD_RE.test(item.date)) {
+            if (!minDateYmd || item.date >= minDateYmd) map.set(`${rtId}|${item.date}`, avail);
+        } else if (item.date_from && item.date_to && YMD_RE.test(item.date_from) && YMD_RE.test(item.date_to)) {
+            const start = (minDateYmd && item.date_from < minDateYmd) ? minDateYmd : item.date_from;
+            if (start > item.date_to) continue;
+            const endExcl = addUtcDaysYmd(item.date_to, 1);
+            const dates = getStayDateStrings(start, endExcl, 500);
+            for (const d of dates) {
+                map.set(`${rtId}|${d}`, avail);
+            }
+        }
+    }
+    return { map, seenRoomTypes };
 }
 
 // 4. CHANNEX DELTA SYNC (CALLABLE)
@@ -4060,110 +4074,177 @@ exports.channexDeltaSync = onCall({
     }
 });
 
-// 4b. AUTOMATIC DATABASE-LEVEL AVAILABILITY SYNC SAFETY NET
-exports.onBookingWrittenSyncChannex = onDocumentWritten({
-    document: `artifacts/${APP_ID}/public/data/staff/{bookingId}`,
+// 4b. AUTOMATIC SCHEDULED AVAILABILITY SAFETY NET (avoids unsupported Firestore Eventarc trigger regions such as asia-southeast3)
+exports.reconcileChannexAvailability = onSchedule({
+    schedule: "every 10 minutes",
+    timeZone: "UTC",
     region: "asia-southeast1",
     memory: "256MiB",
-    retry: false
-}, async (event) => {
-    const before = event.data?.before?.exists ? (event.data.before.data() || null) : null;
-    const after = event.data?.after?.exists ? (event.data.after.data() || null) : null;
-    if (!before && !after) return;
-    if (before?.isMockTest && after?.isMockTest) return;
-    if (!before && after?.isMockTest) return;
-    if (!after && before?.isMockTest) return;
+    timeoutSeconds: 120
+}, async () => {
+    const runStartMs = Date.now();
+    const allPropsSnap = await propsColRef().get();
+    const allowBlankForSingleProperty = allPropsSnap.docs.length === 1;
+    const configuredProps = allPropsSnap.docs.filter(dSnap => {
+        const d = dSnap.data() || {};
+        return Boolean(String(d?.channex?.apiKey || "").trim()
+            && String(d?.channex?.propId || "").trim()
+            && parseJsonArrayServer(d?.channexMap).length > 0);
+    });
+    if (configuredProps.length === 0) return;
 
-    if (getAvailabilitySyncSignature(before) === getAvailabilitySyncSignature(after)) {
-        return;
-    }
+    // Fetch only active/future bookings across all properties (single-field index, no composite index needed)
+    let earliestToday = utcYmdOffset(0);
+    configuredProps.forEach(dSnap => {
+        const tzToday = getPropertyTodayYmd(dSnap.data()?.timezone);
+        if (tzToday && tzToday < earliestToday) earliestToday = tzToday;
+    });
 
-    const isDocOccupying = d => {
-        if (!d || d.isMockTest) return false;
-        const rList = (Array.isArray(d.rooms) && d.rooms.length) ? d.rooms : (d.room ? [d.room] : []);
-        return isOccupyingServerBooking(d.status, rList.some(Boolean));
-    };
-    if (!isDocOccupying(before) && !isDocOccupying(after)) {
-        return;
-    }
+    const [byCheckOutSnap, byEndSnap] = await Promise.all([
+        staffColRef().where("checkOut", ">", earliestToday).get(),
+        staffColRef().where("end", ">", earliestToday).get()
+    ]);
+    const bookingById = new Map();
+    byCheckOutSnap.docs.forEach(d => bookingById.set(d.id, d.data() || {}));
+    byEndSnap.docs.forEach(d => { if (!bookingById.has(d.id)) bookingById.set(d.id, d.data() || {}); });
+    const staffDocs = Array.from(bookingById.values());
 
-    const rawPropKeys = Array.from(new Set([
-        before?.property ? String(before.property).trim() : "",
-        after?.property ? String(after.property).trim() : ""
-    ].filter(Boolean)));
+    for (const propSnap of configuredProps) {
+        const propId = propSnap.id;
+        const propData = propSnap.data() || {};
+        const channexMap = parseJsonArrayServer(propData.channexMap);
+        const todayYmd = getPropertyTodayYmd(propData.timezone);
+        const endExclYmd = addUtcDaysYmd(todayYmd, CHANNEX_RECONCILE_DAYS);
+        const stateRef = channexAvailStateRef(propId);
 
-    const resolvedProps = new Map();
-    let allowBlankForSingleProperty = false;
-    if (rawPropKeys.length > 0) {
-        for (const rawKey of rawPropKeys) {
-            const snap = await resolvePropertySnap(rawKey);
-            if (snap && snap.exists && !resolvedProps.has(snap.id)) {
-                resolvedProps.set(snap.id, snap);
+        try {
+            const stateSnap = await stateRef.get();
+            const state = stateSnap.exists ? (stateSnap.data() || {}) : {};
+            const nowMs = Date.now();
+
+            // Skip while an active push holds the lease or is in its 3.4s cooldown; next cycle checks it cleanly
+            const inFlight = typeof state.inFlightUntilMs === "number" && state.inFlightUntilMs > nowMs;
+            const coolingDown = typeof state.lastAttemptAtMs === "number" && (nowMs - state.lastAttemptAtMs) < CHANNEX_AVAIL_MIN_SPACING_MS;
+            if (inFlight || coolingDown) continue;
+
+            // Drain any orphaned pending window whose scheduled task window elapsed without running
+            if (state.pending && (!state.taskScheduled || (typeof state.nextTaskAtMs === "number" && state.nextTaskAtMs < nowMs - 60000))) {
+                await syncChannexAvailabilityReliable({
+                    propId,
+                    propData,
+                    checkIn: state.pending.checkIn || todayYmd,
+                    checkOut: state.pending.checkOut || endExclYmd,
+                    roomTypes: Array.isArray(state.pending.roomTypes) ? state.pending.roomTypes : [],
+                    staffDocs,
+                    source: "reconciler_drain",
+                    dedupeRecent: state.pending.dedupeOnly === true,
+                    allowQueue: true,
+                    inlineRetries: 1,
+                    allowBlankForSingleProperty
+                });
+                continue;
             }
-        }
-    } else {
-        const allPropsSnap = await propsColRef().get();
-        if (allPropsSnap.docs.length === 1) {
-            allowBlankForSingleProperty = true;
-            const onlySnap = allPropsSnap.docs[0];
-            resolvedProps.set(onlySnap.id, onlySnap);
-        } else {
-            const docRooms = [before, after].flatMap(d => {
-                if (!d) return [];
-                return (Array.isArray(d.rooms) && d.rooms.length) ? d.rooms : (d.room ? [d.room] : []);
-            }).map(r => String(r || "").trim().toUpperCase()).filter(isOpaqueGeneratedRoomIdServer);
-            if (docRooms.length > 0) {
-                for (const pSnap of allPropsSnap.docs) {
-                    const pIndex = buildActiveRoomIndex(pSnap.data() || {});
-                    if (docRooms.some(r => pIndex.opaqueRoomIds.has(r))) {
-                        resolvedProps.set(pSnap.id, pSnap);
+
+            let pricing = await loadShardedMasterPricing(toCanonicalProp(propId));
+            if ((!pricing.timeline || Object.keys(pricing.timeline).length === 0) && toCanonicalProp(propId) !== propId) {
+                pricing = await loadShardedMasterPricing(propId);
+            }
+
+            const { payloadValues, slotEntries } = computeChannexAvailabilityPayloads({
+                canonPropId: propId,
+                propData,
+                masterPricing: pricing,
+                staffDocs,
+                startStr: todayYmd,
+                endStr: endExclYmd,
+                targetRooms: [],
+                skipPast: true,
+                includeSlots: true,
+                allowBlankForSingleProperty
+            });
+
+            const compactRanges = payloadValues.map(r => {
+                const { property_id, ...rest } = r;
+                return rest;
+            });
+            const compactJson = JSON.stringify(compactRanges);
+            const hasBaseline = typeof state.reconciledRangesJson === "string" && state.reconciledRangesJson.length > 0;
+            const lastReconciledAtMs = typeof state.lastReconciledAtMs === "number" ? state.lastReconciledAtMs : 0;
+
+            let minChanged = null;
+            let maxChanged = null;
+            const changedRoomTypeIds = new Set();
+            let hadFreshServerPush = false;
+
+            if (!hasBaseline) {
+                if (slotEntries.length > 0) {
+                    minChanged = todayYmd;
+                    maxChanged = addUtcDaysYmd(endExclYmd, -1);
+                }
+            } else {
+                const { map: prevMap, seenRoomTypes } = expandCompressedAvailabilityRanges(state.reconciledRangesJson, todayYmd);
+                const lastPushed = (state.lastPushed && typeof state.lastPushed === "object") ? state.lastPushed : {};
+                for (const [key, entry] of Object.entries(lastPushed)) {
+                    if (entry && typeof entry.avail === "number" && typeof entry.atMs === "number" && entry.atMs >= lastReconciledAtMs) {
+                        const rtId = key.split("|")[0];
+                        if (!seenRoomTypes.has(rtId) || prevMap.get(key) !== entry.avail) {
+                            hadFreshServerPush = true;
+                        }
+                        prevMap.set(key, entry.avail);
+                        seenRoomTypes.add(rtId);
+                    }
+                }
+
+                for (const slot of slotEntries) {
+                    const key = `${slot.room_type_id}|${slot.date}`;
+                    const isNewMappedRoom = !seenRoomTypes.has(slot.room_type_id);
+                    const changed = isNewMappedRoom || (prevMap.has(key) && prevMap.get(key) !== slot.availability);
+                    if (changed) {
+                        if (!minChanged || slot.date < minChanged) minChanged = slot.date;
+                        if (!maxChanged || slot.date > maxChanged) maxChanged = slot.date;
+                        changedRoomTypeIds.add(slot.room_type_id);
                     }
                 }
             }
-        }
-    }
-    if (resolvedProps.size === 0) return;
 
-    for (const [resolvedPropId, propSnap] of resolvedProps.entries()) {
-        const propData = propSnap.data() || {};
-        const roomIndex = buildActiveRoomIndex(propData);
-        let minIn = null;
-        let maxOut = null;
-        const cats = new Set();
+            if (minChanged && maxChanged) {
+                const targetCats = hasBaseline && changedRoomTypeIds.size > 0
+                    ? Array.from(new Set(channexMap
+                        .filter(m => m && m.channexId && changedRoomTypeIds.has(m.channexId) && m.pmsCategory)
+                        .map(m => m.pmsCategory)))
+                    : [];
 
-        [before, after].forEach(rec => {
-            if (!rec || rec.isMockTest) return;
-            const rList = (Array.isArray(rec.rooms) && rec.rooms.length) ? rec.rooms : (rec.room ? [rec.room] : []);
-            const assignedList = rList.map(r => String(r || "").trim()).filter(Boolean);
-            if (!matchesPropertyDoc(rec.property, resolvedPropId, propData, {
-                allowBlankForSingleProperty,
-                opaqueRoomIds: roomIndex.opaqueRoomIds,
-                bookingRooms: assignedList
-            })) return;
-            const cIn = String(rec.checkIn || rec.start || "").trim();
-            const cOut = String(rec.checkOut || rec.end || "").trim();
-            if (YMD_RE.test(cIn) && (!minIn || cIn < minIn)) minIn = cIn;
-            if (YMD_RE.test(cOut) && (!maxOut || cOut > maxOut)) maxOut = cOut;
-            collectServerBookingCategories(rec, roomIndex).forEach(c => cats.add(c));
-        });
+                const res = await syncChannexAvailabilityReliable({
+                    propId,
+                    propData,
+                    checkIn: minChanged,
+                    checkOut: addUtcDaysYmd(maxChanged, 1),
+                    roomTypes: targetCats,
+                    masterPricing: pricing,
+                    staffDocs,
+                    source: hasBaseline ? "reconciler" : "reconciler_baseline",
+                    dedupeRecent: false,
+                    allowQueue: true,
+                    inlineRetries: 1,
+                    allowBlankForSingleProperty
+                });
 
-        if (!minIn || !maxOut) continue;
-
-        try {
-            await syncChannexAvailabilityReliable({
-                propId: resolvedPropId,
-                propData,
-                checkIn: minIn,
-                checkOut: maxOut,
-                roomTypes: Array.from(cats),
-                source: "firestore_trigger",
-                dedupeRecent: true,
-                allowQueue: true,
-                inlineRetries: 1,
-                allowBlankForSingleProperty
-            });
+                if (res?.ok && !res.queued) {
+                    await stateRef.set({
+                        reconciledRangesJson: compactJson,
+                        lastReconciledAtMs: Date.now(),
+                        lastReconciledDay: todayYmd
+                    }, { merge: true });
+                }
+            } else if (!hasBaseline || hadFreshServerPush || state.lastReconciledDay !== todayYmd) {
+                await stateRef.set({
+                    reconciledRangesJson: compactJson,
+                    lastReconciledAtMs: runStartMs,
+                    lastReconciledDay: todayYmd
+                }, { merge: true });
+            }
         } catch (err) {
-            console.error(`[onBookingWrittenSyncChannex] prop=${resolvedPropId}:`, formatAxiosErrorSummary(err));
+            console.error(`[reconcileChannexAvailability] prop=${propId}:`, formatAxiosErrorSummary(err));
         }
     }
 });
