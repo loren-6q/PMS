@@ -3,9 +3,10 @@
 // Wild & Wandering Property Management System
 // ==========================================================================
 
-import { db, appId } from '../core/config.js';
+import { db, appId, functions } from '../core/config.js';
 import { collection, getDocs, doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { customAlert } from '../core/ui-dialogs.js';
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
+import { customAlert, showToast } from '../core/ui-dialogs.js';
 import { getActivePropertyId, toCanonicalPropId, formatDormBedName, getRoomDisplayName, matchesRoom } from '../core/properties.js';
 
 const escAttr = s => String(s ?? '')
@@ -545,6 +546,42 @@ export async function executeBookingRelocation(roomKey, hasPast) {
 
         if (hasPast) window.roomDefinitions[defIndex].inactive = true;
         else window.roomDefinitions.splice(defIndex, 1);
+
+        const activeChannexCfg = window.channexConfig || window.currentPropertyConfig?.channex || {};
+        if (targetBookings.length > 0 && functions && activeChannexCfg.propId && activeChannexCfg.apiKey) {
+            let minIn = null;
+            let maxOut = null;
+            const cats = new Set();
+            if (def.category) cats.add(def.category);
+            if (targetRoomId !== '__UNASSIGNED__') {
+                const targetUnit = compileRoomsFromDefinitions().find(u => u && u.id === targetRoomId);
+                if (targetUnit?.category) cats.add(targetUnit.category);
+            }
+            targetBookings.forEach(b => {
+                const cIn = b.checkIn || b.start;
+                const cOut = b.checkOut || b.end;
+                if (cIn && (!minIn || cIn < minIn)) minIn = cIn;
+                if (cOut && (!maxOut || cOut > maxOut)) maxOut = cOut;
+                if (b.bookedType) cats.add(b.bookedType);
+                if (b.category) cats.add(b.category);
+            });
+            if (minIn && maxOut) {
+                const syncFn = httpsCallable(functions, 'channexDeltaSync');
+                syncFn({
+                    propId: canonProp,
+                    checkIn: minIn,
+                    checkOut: maxOut,
+                    roomTypes: Array.from(cats)
+                }).then(res => {
+                    if (res?.data && res.data.ok === false && !res.data.skipped) {
+                        showToast("Availability Sync Warning", "Bookings moved, but live channel availability sync could not finish right away. Check Channel Manager.", "error");
+                    }
+                }).catch(err => {
+                    console.warn('[Relocation Availability Sync Notice]:', err?.message || err);
+                    showToast("Availability Sync Warning", "Bookings moved, but live channel availability sync could not finish right away. Check Channel Manager.", "error");
+                });
+            }
+        }
 
         closeRelocationModal();
         renderRoomDefinitionsTable();

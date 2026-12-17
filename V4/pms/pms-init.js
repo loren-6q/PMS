@@ -5,8 +5,9 @@
 
 import { mountNav } from '../core/nav.js';
 import { parseYMD, getLocalYMD } from '../core/dates.js';
-import { toCanonicalPropId, toDisplayPropKey, resolveCanonicalRoomId, resolveHotelRoom, getRoomDisplayName, matchesRoom, tokenizeRoom, tokensMatch } from '../core/properties.js';
+import { toCanonicalPropId, toDisplayPropKey, resolveCanonicalRoomId, resolveHotelRoom, resolveRoomCategory, normalizeCatKey, parseChannexList, getRoomDisplayName, matchesRoom, tokenizeRoom, tokensMatch } from '../core/properties.js';
 import { triggerAutoSync as clientTriggerAutoSync } from '../channex.js';
+import { showToast } from '../core/ui-dialogs.js';
 import { getPaid, getDue } from '../core/money.js';
 import { normalizePaymentMethods } from '../setup/setup-profile.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -168,32 +169,97 @@ window.syncPropertyUrl = propId => {
     window.updateNavLinks(shortKey);
 };
 
+let pendingAutoSyncs = 0;
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', (e) => {
+        if (pendingAutoSyncs > 0) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
+}
+
 window.triggerAutoSync = async (overrideIn = null, overrideOut = null, roomTypesArg = null, optimisticRecord = null, deletedId = null) => {
-    if (window.channexConfig && window.channexConfig.apiKey && Array.isArray(window.channexMap) && window.channexMap.length > 0) {
-        try {
-            const cIn = overrideIn || $('check-in')?.value || getLocalYMD(new Date());
-            const cOut = overrideOut || $('check-out')?.value || cIn;
-            let rTypes = roomTypesArg;
-            if (!rTypes || rTypes.length === 0) {
-                const rL = Array.from($$('.assigned-room-select') || []).map(sel => sel.value).filter(Boolean);
-                const bType = $('booked-type')?.value;
-                const types = new Set();
-                rL.forEach(rid => {
-                    const hr = resolveHotelRoom(rid, hotelRooms);
-                    const cat = hr?.category || hr?.type;
-                    if (cat) types.add(cat);
-                });
-                if (bType) types.add(bType);
-                rTypes = Array.from(types);
-            }
-            window.hotelRooms = hotelRooms;
-            window.roomTypes = roomTypes;
-            window.staff = staff;
-            window.currentPropertyId = currentPropertyId;
-            return await clientTriggerAutoSync(cIn, cOut, rTypes, optimisticRecord, deletedId);
-        } catch (e) { console.warn("Delta Sync Failed:", e); }
+    const masterKey = (() => { try { return localStorage.getItem('cm_master_channex_api_key') || ''; } catch (_) { return ''; } })();
+    const hasApiKey = Boolean(window.channexConfig?.apiKey || masterKey);
+    const hasPropId = Boolean(window.channexConfig?.propId);
+    const hasMap = Array.isArray(window.channexMap) && window.channexMap.length > 0;
+    if (!hasPropId || !hasMap) return null;
+
+    const cIn = overrideIn || $('check-in')?.value || getLocalYMD(new Date());
+    const cOut = overrideOut || $('check-out')?.value || cIn;
+    if (!cIn || !cOut) return null;
+
+    let rTypes = Array.isArray(roomTypesArg)
+        ? roomTypesArg.flatMap(r => String(r || '').split(',')).map(r => r.trim()).filter(Boolean)
+        : [];
+    if (rTypes.length === 0) {
+        const rL = Array.from($$('.assigned-room-select') || []).map(sel => sel.value).filter(Boolean);
+        const bType = $('booked-type')?.value;
+        const types = new Set();
+        rL.forEach(rid => {
+            const hr = resolveHotelRoom(rid, hotelRooms);
+            const cat = hr?.category || hr?.type;
+            if (cat) types.add(cat);
+        });
+        if (bType) types.add(bType);
+        rTypes = Array.from(types);
     }
-    return null;
+
+    // If a passed category is unrecognized and matches no mapped room type, sync all mapped types for those dates
+    if (rTypes.length > 0) {
+        const mappedNorms = new Set(window.channexMap.filter(m => m?.channexId && m?.pmsCategory).map(m => normalizeCatKey(resolveRoomCategory(m.pmsCategory, roomTypes) || m.pmsCategory)));
+        const hitsMapped = rTypes.some(t => mappedNorms.has(normalizeCatKey(resolveRoomCategory(t, roomTypes) || t)));
+        if (!hitsMapped) {
+            const hasUnrecognized = rTypes.some(t => !resolveRoomCategory(t, roomTypes));
+            if (hasUnrecognized) rTypes = [];
+            else return null;
+        }
+    }
+
+    window.hotelRooms = hotelRooms;
+    window.roomTypes = roomTypes;
+    window.staff = staff;
+    window.currentPropertyId = currentPropertyId;
+
+    pendingAutoSyncs += 1;
+    try {
+        if (hasApiKey) {
+            try {
+                return await clientTriggerAutoSync(cIn, cOut, rTypes, optimisticRecord, deletedId, { rethrow: true });
+            } catch (clientErr) {
+                console.warn("Direct availability sync failed, trying server fallback:", clientErr?.message || clientErr);
+            }
+        }
+
+        if (functions && currentPropertyId) {
+            const syncFn = httpsCallable(functions, 'channexDeltaSync');
+            const res = await syncFn({
+                propId: currentPropertyId,
+                checkIn: cIn,
+                checkOut: cOut,
+                roomTypes: rTypes
+            });
+            const data = res?.data || {};
+            if (data.ok) {
+                if (data.queued) {
+                    showToast("Availability Sync Queued", "Booking saved. Channel availability is scheduled for automatic update.");
+                } else if (data.count > 0) {
+                    showToast("Channel Availability Updated", `Pushed live availability for ${cIn} → ${cOut}.`);
+                }
+                return data.taskId || 'server_ok';
+            }
+        }
+
+        showToast("Availability Sync Warning", "Booking was saved, but channel availability could not update yet. Please check Channel Manager.", "error");
+        return null;
+    } catch (e) {
+        console.warn("Delta Sync Failed:", e?.message || e);
+        showToast("Availability Sync Warning", "Booking was saved, but channel availability could not update yet. Please check Channel Manager.", "error");
+        return null;
+    } finally {
+        pendingAutoSyncs = Math.max(0, pendingAutoSyncs - 1);
+    }
 };
 
 // --------------------------------------------------------------------------
@@ -357,7 +423,7 @@ export const loadPropertyConfig = async () => {
             window.eventDates = fmpDates;
             window.propertyOtaMap = propToLoad.otaMap || [];
             window.channexConfig = propToLoad.channex || {};
-            window.channexMap = propToLoad.channexMap || [];
+            window.channexMap = parseChannexList(propToLoad.channexMap);
             window.enableEventRates = propToLoad.enableEventRates !== undefined
                 ? !!propToLoad.enableEventRates
                 : ((propToLoad.events || []).length > 0);

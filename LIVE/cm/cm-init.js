@@ -288,7 +288,7 @@ export async function initCm() {
         window.channexConfig = activeProp?.channex || {};
         window.channexRooms = parseChannexList(activeProp?.channexRooms);
         window.channexRatePlans = parseChannexList(activeProp?.channexRatePlans);
-        window.channexMap = activeProp?.channexMap || [];
+        window.channexMap = parseChannexList(activeProp?.channexMap);
         window.channexRateMap = (activeProp?.channexRateMap || []).map(rm => {
             const rawChan = resolveChannelCode(rm.channel);
             const titleChan = resolveChannelCode(rm.ratePlanTitle || 'DEF');

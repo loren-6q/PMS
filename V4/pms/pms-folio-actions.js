@@ -119,6 +119,17 @@ const getRoomCategory = roomId => {
     return hr ? (hr.category || hr.type || '') : '';
 };
 
+const collectBookingCategories = (records = [], extraRoomIds = []) => {
+    const cats = new Set();
+    (records || []).filter(Boolean).forEach(rec => {
+        getRooms(rec).map(getRoomCategory).filter(Boolean).forEach(c => cats.add(c));
+        if (rec.bookedType) cats.add(rec.bookedType);
+        if (rec.category) cats.add(rec.category);
+    });
+    (extraRoomIds || []).filter(Boolean).map(getRoomCategory).filter(Boolean).forEach(c => cats.add(c));
+    return Array.from(cats);
+};
+
 // --------------------------------------------------------------------------
 // 1. RESERVATION PERSISTENCE (SAVE / DELETE / DUPLICATE)
 // --------------------------------------------------------------------------
@@ -556,20 +567,22 @@ export const confirmSplit = async () => {
     }
 
     try {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), {
+        const leg1Patch = {
             checkOut: splitDate,
             totalPrice: leg1Price,
             netPrice: Number((leg1Price * 0.82).toFixed(2)),
             linkedId: linkCode,
             lastEditedAt: new Date().toISOString(),
             notes: (s.notes ? s.notes + '\n' : '') + `[SPLIT SEGMENT - LEG 1 ENDS ${splitDate}]`
-        });
+        };
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), leg1Patch);
 
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', newLegId), leg2Booking);
 
         if (window.triggerAutoSync) {
-            const types = [...(s.rooms || []), leg2Room].map(r => resolveHotelRoom(r, hotelRooms)?.type).filter(Boolean);
-            window.triggerAutoSync(s.checkIn, s.checkOut, types);
+            const types = collectBookingCategories([s, leg2Booking], [leg2Room]);
+            const leg1Optimistic = { ...s, ...leg1Patch };
+            window.triggerAutoSync(s.checkIn, s.checkOut, types, [leg1Optimistic, leg2Booking]);
         }
 
         if (window.closeModal) window.closeModal('split-modal');
@@ -1080,8 +1093,7 @@ export const confirmMerge = async () => {
         const otaCardCarry = allStays.find(b => b.otaCardMeta)?.otaCardMeta || null;
         const tokenCarry = primary.stripeGuaranteeToken || allStays.find(b => b.stripeGuaranteeToken)?.stripeGuaranteeToken || '';
 
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), {
+        const mergedPrimaryPatch = {
             checkIn: earliestIn,
             checkOut: latestOut,
             status: resolvedStatus,
@@ -1107,17 +1119,21 @@ export const confirmMerge = async () => {
             lastEditedAt: now,
             lastEditedBy: userEmail,
             auditLog
-        });
+        };
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), mergedPrimaryPatch);
 
+        const absorbedIds = absorbedList.map(a => a.id).filter(Boolean);
         absorbedList.forEach(absorbed => {
             batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'staff', absorbed.id));
         });
 
         await batch.commit();
 
-        if (window.triggerAutoSync && allStays.some(b => isOccupyingBooking(b.status, true))) {
-            const types = Array.from(new Set(allStays.flatMap(b => getRooms(b)).map(getRoomCategory).filter(Boolean)));
-            if (types.length > 0) window.triggerAutoSync(earliestIn, latestOut, types);
+        if (window.triggerAutoSync && (allStays.some(b => isOccupyingBooking(b.status, true)) || isOccupyingBooking(resolvedStatus, true))) {
+            const types = collectBookingCategories(allStays, targetRooms);
+            const primaryOptimistic = { ...primary, ...mergedPrimaryPatch };
+            if (types.length > 0) window.triggerAutoSync(earliestIn, latestOut, types, primaryOptimistic, absorbedIds);
         }
 
         mergeState = null;
@@ -1304,7 +1320,8 @@ export const confirmEarlyCheckout = async (mode) => {
     const updatedNotes = ((s.notes || '') + noteMsg).trim();
 
     try {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), {
+        const prevCheckOut = s.checkOut;
+        const ecoPatch = {
             checkOut: targetOut,
             status: 'early out',
             totalPrice: newTotalPrice,
@@ -1312,17 +1329,13 @@ export const confirmEarlyCheckout = async (mode) => {
             earlyCheckout: earlySnapshot,
             notes: updatedNotes,
             lastEditedAt: new Date().toISOString()
-        });
+        };
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), ecoPatch);
 
         if (window.triggerAutoSync) {
-            const hotelRooms = getHotelRooms();
-            const sRooms = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []);
-            const types = Array.from(new Set([
-                ...sRooms.map(r => { const hr = resolveHotelRoom(r, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
-                s.bookedType,
-                s.category
-            ])).filter(Boolean);
-            window.triggerAutoSync(targetOut, math.originalOut, types);
+            const types = collectBookingCategories([s]);
+            const syncEnd = (prevCheckOut && prevCheckOut > math.originalOut) ? prevCheckOut : math.originalOut;
+            window.triggerAutoSync(targetOut, syncEnd, types, { ...s, ...ecoPatch });
         }
 
         s.checkOut = targetOut;
@@ -1395,7 +1408,8 @@ export const undoEarlyCheckout = async () => {
     const updatedNotes = ((s.notes || '') + revertMsg).trim();
 
     try {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), {
+        const prevCheckOut = s.checkOut;
+        const undoPatch = {
             checkOut: originalOut,
             status: 'here',
             totalPrice: originalTotal,
@@ -1403,16 +1417,12 @@ export const undoEarlyCheckout = async () => {
             earlyCheckout: null,
             notes: updatedNotes,
             lastEditedAt: new Date().toISOString()
-        });
+        };
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', id), undoPatch);
 
         if (window.triggerAutoSync) {
-            const sRooms = Array.isArray(s.rooms) && s.rooms.length ? s.rooms : (s.room ? [s.room] : []);
-            const types = Array.from(new Set([
-                ...sRooms.map(r => { const hr = resolveHotelRoom(r, hotelRooms); return hr?.category || hr?.type; }).filter(Boolean),
-                s.bookedType,
-                s.category
-            ])).filter(Boolean);
-            window.triggerAutoSync(s.checkOut, originalOut, types);
+            const types = collectBookingCategories([s]);
+            window.triggerAutoSync(prevCheckOut, originalOut, types, { ...s, ...undoPatch });
         }
 
         s.checkOut = originalOut;
@@ -2384,7 +2394,17 @@ export const confirmSwapChain = async () => {
         await batch.commit();
 
         if (window.triggerAutoSync && syncMinIn && syncMaxOut && channexSyncCats.size > 0) {
-            window.triggerAutoSync(syncMinIn, syncMaxOut, Array.from(channexSyncCats));
+            const optimisticUpserts = [];
+            creates.forEach((data, docId) => {
+                if (!absorbedIds.has(docId)) optimisticUpserts.push(data);
+            });
+            updates.forEach((patch, docId) => {
+                if (!absorbedIds.has(docId) && !creates.has(docId) && swapSim.bookings[docId]) {
+                    optimisticUpserts.push({ ...swapSim.bookings[docId], ...patch });
+                }
+            });
+            const deletedIds = Array.from(absorbedIds).filter(docId => docId !== splitLeg2Id);
+            window.triggerAutoSync(syncMinIn, syncMaxOut, Array.from(channexSyncCats), optimisticUpserts, deletedIds);
         }
 
         const totalMoves = swapSim.movesLog.length;

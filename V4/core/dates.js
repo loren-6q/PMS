@@ -26,6 +26,25 @@ export function getLocalYMD(d) {
 }
 
 /**
+ * Returns today's YYYY-MM-DD in the given IANA timezone, falling back to browser local date.
+ */
+export function getTodayYMD(timeZone) {
+    const tz = String(timeZone || '').trim();
+    if (tz) {
+        try {
+            const formatted = new Intl.DateTimeFormat('en-CA', {
+                timeZone: tz,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).format(new Date(Date.now()));
+            if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted;
+        } catch (_) {}
+    }
+    return getLocalYMD(new Date());
+}
+
+/**
  * Parses YYYY-MM-DD to noon UTC milliseconds.
  */
 export function parseYMD(str) {
@@ -52,6 +71,7 @@ if (typeof window !== 'undefined') {
     window.mNames = mNames;
     window.dayNames = dayNames;
     window.getLocalYMD = getLocalYMD;
+    window.getTodayYMD = getTodayYMD;
     window.parseYMD = parseYMD;
     window.getNearestEvent = getNearestEvent;
 }

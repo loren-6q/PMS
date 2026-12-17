@@ -16,7 +16,7 @@
 // ==========================================================================
 
 import { isOccupyingBooking } from './core/occupancy.js';
-import { parseYMD, getLocalYMD } from './core/dates.js';
+import { parseYMD, getLocalYMD, getTodayYMD } from './core/dates.js';
 import { toCanonicalPropId, resolveRoomCategory, resolveHotelRoom, normalizeCatKey } from './core/properties.js';
 import { isEventRatePlan, registerDynamicChannels } from './core/channels.js';
 import { customAlert } from './core/ui-dialogs.js';
@@ -428,7 +428,7 @@ function matchesCategoryName(candidate, pmsCat, resolvedCat) {
 function containsBoundedNorm(haystack, needle) {
     if (!haystack || !needle) return false;
     const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$|[a-z])`).test(haystack)
+    return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$|s(?:\\s|$))`).test(haystack)
         || haystack.includes(` ${needle} `);
 }
 
@@ -614,7 +614,7 @@ export async function sendAvailabilityUpdate(valuesList, apiKey, isStaging) {
 // 5. PMS REAL-TIME RESERVATION SYNC (TEST 9 & 10 HOOK)
 // --------------------------------------------------------------------------
 
-export async function triggerAutoSync(checkIn, checkOut, affectedCategories = [], optimisticRecord = null, deletedId = null) {
+export async function triggerAutoSync(checkIn, checkOut, affectedCategories = [], optimisticRecord = null, deletedId = null, options = null) {
     const propId = window.channexConfig?.propId;
     if (!propId || !window.channexMap || window.channexMap.length === 0) {
         console.warn("[AutoSync Skipped]: No Channex property or mapping loaded.");
@@ -622,28 +622,40 @@ export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []
     }
 
     let staffSnapshot = null;
-    if (optimisticRecord || deletedId) {
-        const baseList = [...(window.staff || window.bookings || [])];
-        if (deletedId) {
-            staffSnapshot = baseList.filter(s => s && s.id !== deletedId);
-        } else if (optimisticRecord && optimisticRecord.id) {
-            const idx = baseList.findIndex(s => s && s.id === optimisticRecord.id);
-            if (idx >= 0) baseList[idx] = optimisticRecord;
-            else baseList.push(optimisticRecord);
-            staffSnapshot = baseList;
-        } else if (optimisticRecord) {
-            baseList.push(optimisticRecord);
-            staffSnapshot = baseList;
-        }
+    const deletedIds = new Set(
+        (Array.isArray(deletedId) ? deletedId : (deletedId ? [deletedId] : [])).filter(Boolean)
+    );
+    const upserts = (Array.isArray(optimisticRecord) ? optimisticRecord : (optimisticRecord ? [optimisticRecord] : [])).filter(Boolean);
+    if (deletedIds.size > 0 || upserts.length > 0) {
+        const baseList = (window.staff || window.bookings || []).filter(s => s && !deletedIds.has(s.id));
+        upserts.forEach(rec => {
+            if (rec.id) {
+                const idx = baseList.findIndex(s => s && s.id === rec.id);
+                if (idx >= 0) baseList[idx] = rec;
+                else baseList.push(rec);
+            } else {
+                baseList.push(rec);
+            }
+        });
+        staffSnapshot = baseList;
     }
 
     const sU = parseYMD(checkIn);
     const eU = parseYMD(checkOut);
-    const nts = Math.max(1, Math.round((eU - sU) / 86400000));
+    if (!sU || !eU || isNaN(sU) || isNaN(eU)) return null;
+    const todayYmd = getTodayYMD(window.currentPropertyConfig?.timezone);
+    const cleanIn = String(checkIn).trim();
+    const cleanOut = String(checkOut).trim();
+    if (cleanOut < todayYmd || (cleanOut <= todayYmd && cleanIn !== cleanOut)) return null;
+    const effectiveStartStr = cleanIn < todayYmd ? todayYmd : cleanIn;
+    const effSU = parseYMD(effectiveStartStr);
+    const nts = Math.max(1, Math.min(500, Math.round((eU - effSU) / 86400000)));
     const dates = [];
     for (let i = 0; i < nts; i++) {
-        dates.push(getLocalYMD(new Date(sU + (i * 86400000))));
+        const dStr = new Date(effSU + (i * 86400000)).toISOString().split('T')[0];
+        if (dStr >= todayYmd) dates.push(dStr);
     }
+    if (dates.length === 0) return null;
 
     const canonAffected = affectedCategories.map(c => resolveRoomCategory(c) || c);
 
@@ -672,6 +684,8 @@ export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []
         });
     });
 
+    if (rawAvail.length === 0) return null;
+
     try {
         const taskId = await sendAvailabilityUpdate(rawAvail);
         if (window.showToast) {
@@ -680,6 +694,10 @@ export async function triggerAutoSync(checkIn, checkOut, affectedCategories = []
         return taskId;
     } catch (err) {
         console.error("[AutoSync Failed]:", err);
+        if (options?.rethrow) throw err;
+        if (window.showToast) {
+            window.showToast("Availability Sync Warning", "Saved locally, but automatic channel sync failed. Please check Channel Manager.", "error");
+        }
         return null;
     }
 }

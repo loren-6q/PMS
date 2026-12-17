@@ -7,7 +7,7 @@ import { auth, db, appId, functions } from '../core/config.js';
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
-import { customAlert } from '../core/ui-dialogs.js';
+import { customAlert, showToast } from '../core/ui-dialogs.js';
 import { getLocalYMD } from '../core/dates.js';
 import { loadPropertiesCatalog, toCanonicalPropId, getActivePropertyId, parseChannexList, serializeChannexList } from '../core/properties.js';
 
@@ -166,7 +166,7 @@ export async function loadPropertyData(propId) {
             window.channexRooms = parseChannexList(data.channexRooms);
             window.channexRatePlans = parseChannexList(data.channexRatePlans);
             window.channexDerivedPlans = parseChannexList(data.channexDerivedPlans);
-            window.channexMap = Array.isArray(data.channexMap) ? data.channexMap : [];
+            window.channexMap = parseChannexList(data.channexMap);
             window.channexRateMap = Array.isArray(data.channexRateMap) ? data.channexRateMap : [];
             window.promoRules = Array.isArray(data.promoRules) ? data.promoRules : [];
             window.enableEventRates = data.enableEventRates !== undefined
@@ -309,9 +309,17 @@ export async function savePropertyToDatabase(notify = true) {
                     propId,
                     checkIn: getLocalYMD(today),
                     checkOut: getLocalYMD(futureDate)
-                }).catch(err => console.warn('[Setup Server Availability Sync Notice]:', err?.message || err));
+                }).then(res => {
+                    if (res?.data && res.data.ok === false && !res.data.skipped) {
+                        showToast("Availability Sync Warning", "Property saved, but live channel availability sync could not finish right away. Check Channel Manager.", "error");
+                    }
+                }).catch(err => {
+                    console.warn('[Setup Server Availability Sync Notice]:', err?.message || err);
+                    showToast("Availability Sync Warning", "Property saved, but live channel availability sync could not finish right away. Check Channel Manager.", "error");
+                });
             } catch (syncErr) {
                 console.warn('[Setup Server Availability Sync Notice]:', syncErr?.message || syncErr);
+                showToast("Availability Sync Warning", "Property saved, but live channel availability sync could not finish right away. Check Channel Manager.", "error");
             }
         }
 

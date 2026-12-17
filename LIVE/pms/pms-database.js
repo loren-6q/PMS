@@ -5,7 +5,7 @@
 
 import { db, appId } from '../core/config.js';
 import { doc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import { STATUS_CYCLE, getStatusObj } from '../core/occupancy.js';
+import { STATUS_CYCLE, getStatusObj, isOccupyingBooking } from '../core/occupancy.js';
 import { getLocalYMD } from '../core/dates.js';
 import { toCanonicalPropId, resolveHotelRoom, getRoomDisplayName } from '../core/properties.js';
 import { getDue, getPaid } from '../core/money.js';
@@ -312,8 +312,36 @@ export const bulkDelete = () => {
         const loader = $('boot-loader');
         if (loader) loader.style.display = 'flex';
 
+        const deletedIds = Array.from(rows).map(tr => tr.dataset.recordId).filter(Boolean);
+        const deletedIdSet = new Set(deletedIds);
+        const deletedRecords = getStaffList().filter(s => s && deletedIdSet.has(s.id));
+
         try {
-            await Promise.all(Array.from(rows).map(tr => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', tr.dataset.recordId))));
+            await Promise.all(deletedIds.map(recId => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staff', recId))));
+            if (window.triggerAutoSync && deletedRecords.length > 0) {
+                const rooms = getHotelRoomsList();
+                let minIn = null;
+                let maxOut = null;
+                const cats = new Set();
+                deletedRecords.forEach(s => {
+                    const rList = getRooms(s).filter(Boolean);
+                    if (!isOccupyingBooking(s.status, rList.length > 0)) return;
+                    const cIn = s.checkIn || s.start;
+                    const cOut = s.checkOut || s.end;
+                    if (cIn && (!minIn || cIn < minIn)) minIn = cIn;
+                    if (cOut && (!maxOut || cOut > maxOut)) maxOut = cOut;
+                    rList.forEach(rid => {
+                        const hr = resolveHotelRoom(rid, rooms);
+                        const cat = hr?.category || hr?.type;
+                        if (cat) cats.add(cat);
+                    });
+                    if (s.bookedType) cats.add(s.bookedType);
+                    if (s.category) cats.add(s.category);
+                });
+                if (minIn && maxOut) {
+                    window.triggerAutoSync(minIn, maxOut, Array.from(cats), null, deletedIds);
+                }
+            }
             if (loader) loader.style.display = 'none';
             if (window.closeAlert) window.closeAlert();
         } catch (e) {
